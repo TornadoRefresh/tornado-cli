@@ -17,6 +17,7 @@ const { toWei, fromWei, toBN, BN } = require('web3-utils');
 const BigNumber = require('bignumber.js');
 const program = require('commander');
 const { TornadoFeeOracleV4, TornadoFeeOracleV5 } = require('@tornado/tornado-oracles');
+const { defaultWithdrawalGasLimit } = require('@tornado/tornado-oracles/lib/config');
 const { SocksProxyAgent } = require('socks-proxy-agent');
 const is_ip_private = require('private-ip');
 const readline = require('readline');
@@ -43,6 +44,9 @@ while (relayerSubdomains.length < 20) relayerSubdomains.push('');
 const tornTokenAddress = "0x77777FeDdddFfC19Ff86DB637967013e6C6A116C";
 const governanceAddress = "0x5efda50f22d34F262c29268506C5Fa42cB56A1Ce";
 const stakingRewardsAddress = "0x5B3f656C80E8ddb9ec01Dd9018815576E9238c29";
+
+// Glamsterdam (EIP-8037): Mainnet gas of a withdrawal to a never-used address (same table as classic-ui)
+const mainnetGas = { eth: 800000, dai: 950000, usdc: 950000, usdt: 950000, wbtc: 1100000, cdai: 1450000 };
 
 // ---------- Multicall3 ----------
 const MULTICALL3_ADDRESS = '0xcA11bde05977b3631167028862bE2a173976CA11';
@@ -276,7 +280,15 @@ async function generateTransaction(to, encodedData, value = 0, txType = 'other')
     data: encodedData
   };
   if (txType === 'send') incompletedTx['from'] = signerAddress;
-  const { gasPrice, gasLimit } = await globals.feeOracle.getGasParams({ tx: incompletedTx, txType });
+  let tip, predefinedGasPrice;
+  if (netId == 1) {
+    // Room for base fee growth, same as classic-ui: maxFeePerGas = 2 * baseFee + tip
+    const gasParams = await globals.feeOracle.getGasPriceParams();
+    tip = toBN(gasParams.maxPriorityFeePerGas || toWei('0.05', 'gwei'));
+    const price = toBN(gasParams.maxFeePerGas || gasParams.gasPrice);
+    predefinedGasPrice = web3Utils.toHex(price.add(price.sub(tip)));
+  }
+  const { gasPrice, gasLimit } = await globals.feeOracle.getGasParams({ tx: incompletedTx, txType, predefinedGasPrice });
   const gasCosts = toBN(gasPrice).mul(toBN(gasLimit));
   const totalCosts = value.add(gasCosts);
 
@@ -295,7 +307,7 @@ async function generateTransaction(to, encodedData, value = 0, txType = 'other')
         value: value,
         nonce: nonce,
         maxFeePerGas: gasPrice,
-        maxPriorityFeePerGas: web3Utils.toHex(web3Utils.toWei('3', 'gwei')),
+        maxPriorityFeePerGas: web3Utils.toHex(tip),
         gas: gasLimit,
         data: encodedData
       };
@@ -579,6 +591,7 @@ async function withdraw({ deposit, currency, amount, recipient, relayerURL, refu
   if (currency === netSymbol.toLowerCase() && refund && refund !== '0') {
     throw new Error('The ETH purchase is supposed to be 0 for ETH withdrawals');
   }
+  if (netId === 1) defaultWithdrawalGasLimit[1] = mainnetGas[currency.toLowerCase()];
 
   if (!isNaN(Number(refund)))
     refund = toWei(refund, 'ether');
@@ -1941,6 +1954,8 @@ async function initNetwork({ rpc, chainId, privateKey, torPort, onlyRpc, eventTy
   globals.netSymbol = getCurrentNetworkSymbol(globals.netId);
 
   globals.feeOracle = Number(globals.netId) === 1 ? new TornadoFeeOracleV4(globals.netId, rpc) : new TornadoFeeOracleV5(globals.netId, rpc);
+  // Tip floor 0.05 gwei instead of the 3 gwei default of @tornado/gas-price-oracle (same as classic-ui)
+  if (Number(globals.netId) === 1) globals.feeOracle.oracle.eip1559.configuration.minPriority = 0.05;
 
   // Create web3 instance to fetch relayer on mainnet, if user want to get relayers list or withdraw, but he didn't provide relayer link
   if (!relayer && !privateKey && (eventType === 'relayer' || eventType === 'withdrawal')) {
