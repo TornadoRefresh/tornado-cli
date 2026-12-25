@@ -1,4 +1,4 @@
-const { exec } = require("pkg");
+const { exec } = require("@yao-pkg/pkg");
 const fs = require("fs");
 const crypto = require('crypto');
 const removeNPMAbsolutePaths = require('removeNPMAbsolutePaths');
@@ -20,7 +20,7 @@ async function main(){
     console.log("Tornado CLI official executable SHA1 hash: ", await getFileHash("./tornado-cli.exe"));
 
     const testExecutablePath = "./tornado-cli-test.exe";
-    await exec(['.', '--target', 'node14-win', '--no-bytecode', '--public-packages', '*', '--public', '-o', testExecutablePath]);
+    await exec(['.', '--target', 'node24-win-x64', '--no-bytecode', '--public-packages', '*', '--public', '--compress', 'Brotli', '-o', testExecutablePath]);
     console.log("Hash of freshly build CLI executable: ", await getFileHash(testExecutablePath));
     fs.rmSync(testExecutablePath, {force: true});
 }

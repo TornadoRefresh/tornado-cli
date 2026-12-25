@@ -35,7 +35,7 @@
   },
   "devDependencies": {
     "eslint": "^7.0.0",
-    "pkg": "^5.8.1",
+    "@yao-pkg/pkg": "6.26.3",
     "removeNPMAbsolutePaths": "^3.0.1"
   }
 }

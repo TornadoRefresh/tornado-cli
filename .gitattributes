@@ -1,0 +1,2 @@
+# Line endings must be the same on every system, otherwise tornado-cli.exe can't be reproduced
+* -text

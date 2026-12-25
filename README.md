@@ -73,7 +73,7 @@ tornado-cli.exe deposit <currency> <amount> [chain_id] --private-key <private ke
 
 Use `--private-key <private key>` only if you didn't add it to `.env` file.
 
-There are no default RPCs: use `--rpc`, or set `RPC_URL_<chain_id>` in `.env` file and select `chain_id`. RPC sees your IP address (without Tor or VPN) and requests, so use your own node or an RPC you trust. The precompiled `tornado-cli.exe` still has default RPCs until it is rebuilt, always use `--rpc` with it.
+There are no default RPCs: use `--rpc`, or set `RPC_URL_<chain_id>` in `.env` file and select `chain_id`. RPC sees your IP address (without Tor or VPN) and requests, so use your own node or an RPC you trust.
 
 ##### Example:
 
