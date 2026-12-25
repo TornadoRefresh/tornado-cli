@@ -108,7 +108,6 @@ module.exports = {
         }
       },
       ensSubdomainKey: 'mainnet-tornado',
-      firstDeploymentTransaction: "0xeed4367a9b4c066b9fbf0a44869f36b93d2f06e5a63a9464ddfd0597a8a45935",
       relayerRegistry: "0x58E8dCC13BE9780fC42E8723D8EaD4CF46943dF2",
       relayerRegistryDeployedBlockNumber: 14173129,
       relayerAggregator: '0xE8F47A78A6D52D317D0D2FFFac56739fE14D1b49',
@@ -118,11 +117,6 @@ module.exports = {
                   'https://gateway.thegraph.com/api/8b164501e1862078eff5fb9dda136c6c/subgraphs/id/Ec6fVMDVqXTDQZ3c4jxcyV3zBXqkdgMWfhdtCgtqn7Sh', 
                   'https://tornadocash-rpc.com/subgraphs/name/tornadocash/mainnet-tornado-subgraph'],
       relayerSubgraphs: ['https://gateway.thegraph.com/api/6a217817dd87d33db10beed79b044a91/subgraphs/id/DgKwfAbLfynpiq7fDJy59LDnVnia4Y5nYeRDBYi9qezc', 'https://gateway.thegraph.com/api/8b164501e1862078eff5fb9dda136c6c/subgraphs/id/DgKwfAbLfynpiq7fDJy59LDnVnia4Y5nYeRDBYi9qezc', 'https://tornadocash-rpc.com/subgraphs/name/tornadocash/tornado-relayer-registry'],
-      defaultRpcs: ['https://ethereum.blockpi.network/v1/rpc/public', 
-                    'https://eth.drpc.org', 
-                    'https://ethereum-rpc.publicnode.com', 
-                    'https://mainnet.chainnodes.org/3ae3d849-a613-4917-a56e-080f181aa4da', 
-                    'https://tornadocash-rpc.com']
     },
     netId56: {
       tokens: {
@@ -145,16 +139,9 @@ module.exports = {
         }
       },
       ensSubdomainKey: 'bsc-tornado',
-      firstDeploymentTransaction: '0x0a10d19264c8b9033ea5f71242b160f6b4864663ea3c52594bec186d848de2c6',
       proxy: '0x0D5550d52428E7e3175bfc9550207e4ad3859b17',
       multicall: '0x41263cBA59EB80dC200F3E2544eda4ed6A90E76C',
       subgraphs: ['https://gateway.thegraph.com/api/6a217817dd87d33db10beed79b044a91/subgraphs/id/CiwGzefDBZCavXRPnwarnnF8xDDoLw4boBuySomJWYnV', 'https://tornadocash-rpc.com/subgraphs/name/tornadocash/bsc-tornado-subgraph', 'https://gateway.thegraph.com/api/8b164501e1862078eff5fb9dda136c6c/subgraphs/id/CiwGzefDBZCavXRPnwarnnF8xDDoLw4boBuySomJWYnV'],
-      defaultRpcs: ['https://bsc-rpc.publicnode.com', 
-                    'https://endpoints.omniatech.io/v1/bsc/mainnet/public', 
-                    'https://bsc-mainnet.chainnodes.org/3ae3d849-a613-4917-a56e-080f181aa4da', 
-                    'https://bsc-dataseed1.ninicoin.io', 
-                    'https://bsc.drpc.org', 
-                    'https://bsc-mainnet.public.blastapi.io']
     },
     netId100: {
       tokens: {
@@ -177,11 +164,9 @@ module.exports = {
         }
       },
       ensSubdomainKey: 'gnosis-tornado',
-      firstDeploymentTransaction: '0x8d7c57f31b83d32e9f3099f839a1b94f60a0039983fb0ecad4d52fa45898288f',
       proxy: '0x0D5550d52428E7e3175bfc9550207e4ad3859b17',
       multicall: '0xb5b692a88BDFc81ca69dcB1d924f59f0413A602a',
       subgraphs: ['https://gateway.thegraph.com/api/6a217817dd87d33db10beed79b044a91/subgraphs/id/F1m8vxuGatCBRvP8fPnnWUJ1oK7kfE1DGdRacqoamLjF', 'https://gateway.thegraph.com/api/8b164501e1862078eff5fb9dda136c6c/subgraphs/id/F1m8vxuGatCBRvP8fPnnWUJ1oK7kfE1DGdRacqoamLjF'],
-      defaultRpcs: ['https://endpoints.omniatech.io/v1/gnosis/mainnet/public', 'https://gnosis-mainnet.public.blastapi.io', 'https://gnosis.drpc.org', 'https://gnosis-rpc.publicnode.com', 'https://rpc.gnosis.gateway.fm']
     },
     netId137: {
       tokens: {
@@ -204,11 +189,9 @@ module.exports = {
         }
       },
       ensSubdomainKey: 'polygon-tornado',
-      firstDeploymentTransaction: '0xacc7e3b4a9f0db50e86cc7b6569b8deb0c73539c890dcace9c0ac8308648ef3f',
       proxy: '0x0D5550d52428E7e3175bfc9550207e4ad3859b17',
       multicall: '0x11ce4B23bD875D7F5C6a31084f55fDe1e9A87507',
       subgraphs: ['https://gateway.thegraph.com/api/6a217817dd87d33db10beed79b044a91/subgraphs/id/HUMgwMYNrPQpnBJgesFXyy5u6jSiJ6u5nNWQng9ayCmD', 'https://gateway.thegraph.com/api/8b164501e1862078eff5fb9dda136c6c/subgraphs/id/HUMgwMYNrPQpnBJgesFXyy5u6jSiJ6u5nNWQng9ayCmD', 'https://tornadocash-rpc.com/subgraphs/name/tornadocash/matic-tornado-subgraph'],
-      defaultRpcs: ['https://polygon-rpc.com', 'https://polygon-mainnet.chainnodes.org/3ae3d849-a613-4917-a56e-080f181aa4da', 'https://polygon-mainnet.public.blastapi.io', 'https://go.getblock.io/02667b699f05444ab2c64f9bff28f027']
     },
     netId42161: {
       tokens: {
@@ -231,11 +214,9 @@ module.exports = {
         }
       },
       ensSubdomainKey: 'arbitrum-tornado',
-      firstDeploymentTransaction: '0xa30c79d199d11ad02336efa60f21aed131e1d29a1e49691e73f5e75b66e833e1',
       proxy: '0x0D5550d52428E7e3175bfc9550207e4ad3859b17',
       multicall: '0xB064Fe785d8131653eE12f3581F9A55F6D6E1ca3',
       subgraphs: ['https://gateway.thegraph.com/api/8b164501e1862078eff5fb9dda136c6c/subgraphs/id/8x8o6XFAqYZmiPwrJ51UxGTaZLYyW1fFtghvsEy7a1KJ', 'https://tornadocash-rpc.com/subgraphs/name/tornadocash/arbitrum-tornado-subgraph'],
-      defaultRpcs: ['https://endpoints.omniatech.io/v1/arbitrum/one/public', 'https://arbitrum.blockpi.network/v1/rpc/public', 'https://arbitrum-one.chainnodes.org/3ae3d849-a613-4917-a56e-080f181aa4da', 'https://arbitrum.drpc.org', 'https://arbitrum-one-rpc.publicnode.com']
     },
     netId43114: {
       tokens: {
@@ -256,11 +237,9 @@ module.exports = {
         }
       },
       ensSubdomainKey: 'avalanche-tornado',
-      firstDeploymentTransaction: '0x82bd723e79e2520c7170b2edbc420a78e4f77683fe0689bea32c776fba951c86',
       proxy: '0x0D5550d52428E7e3175bfc9550207e4ad3859b17',
       multicall: '0x98e2060F672FD1656a07bc12D7253b5e41bF3876',
       subgraphs: ['https://gateway.thegraph.com/api/8b164501e1862078eff5fb9dda136c6c/subgraphs/id/CqUYVKJT9Jsyt7qnGNrf4FJNHw75ZbFGuzaJgqdaFASo', 'https://gateway.thegraph.com/api/6a217817dd87d33db10beed79b044a91/subgraphs/id/CqUYVKJT9Jsyt7qnGNrf4FJNHw75ZbFGuzaJgqdaFASo', 'https://tornadocash-rpc.com/subgraphs/name/tornadocash/avalanche-tornado-subgraph'],
-      defaultRpcs: ['https://endpoints.omniatech.io/v1/avax/mainnet/public', 'https://ava-mainnet.public.blastapi.io/ext/bc/C/rpc', 'https://avalanche.drpc.org', 'https://avalanche-c-chain-rpc.publicnode.com']
     },
     netId10: {
       tokens: {
@@ -283,11 +262,9 @@ module.exports = {
         }
       },
       ensSubdomainKey: 'optimism-tornado',
-      firstDeploymentTransaction: '0x51443a56acc45e6ae9e167a90c8896c0d60e7a999818b5e16db93e6d6df76f98',
       proxy: '0x0D5550d52428E7e3175bfc9550207e4ad3859b17',
       multicall: '0x142E2FEaC30d7fc3b61f9EE85FCCad8e560154cc',
       subgraphs: ['https://gateway.thegraph.com/api/6a217817dd87d33db10beed79b044a91/subgraphs/id/GvkbnEVhLD6KArXpEzLFtSKRmspBW29ApKFqR5FjuP2P', 'https://gateway.thegraph.com/api/8b164501e1862078eff5fb9dda136c6c/subgraphs/id/GvkbnEVhLD6KArXpEzLFtSKRmspBW29ApKFqR5FjuP2P', 'https://tornadocash-rpc.com/subgraphs/name/tornadocash/optimism-tornado-subgraph'],
-      defaultRpcs: ['https://optimism.blockpi.network/v1/rpc/public', 'https://optimism-mainnet.chainnodes.org/3ae3d849-a613-4917-a56e-080f181aa4da', 'https://endpoints.omniatech.io/v1/op/mainnet/public', 'https://optimism-mainnet.public.blastapi.io', 'https://optimism.drpc.org']
     },
     netId11155111: {
       tokens:
@@ -312,19 +289,12 @@ module.exports = {
         } 
       },
       ensSubdomainKey: 'sepolia-tornado',
-      firstDeploymentTransaction: '0x7c7260a119bd0682b785da8860def277877ffaa50c2068ee78d6cb51f50bdc1f',
       proxy: '0x1572AFE6949fdF51Cb3E0856216670ae9Ee160Ee',
       multicall: '0x53c43764255c17bd724f74c4ef150724ac50a3ed',
       subgraphs: ['https://gateway.thegraph.com/api/6a217817dd87d33db10beed79b044a91/subgraphs/id/8kJGz92AYUm72wfyUoze1as3E11ynDSTZM8emiRWrRPy',
                   'https://gateway.thegraph.com/api/8b164501e1862078eff5fb9dda136c6c/subgraphs/id/8kJGz92AYUm72wfyUoze1as3E11ynDSTZM8emiRWrRPy',
                   'https://tornadocash-rpc.com/subgraphs/name/tornadocash/sepolia-tornado-subgraph'
       ],
-      defaultRpcs: ['https://ethereum-sepolia-rpc.publicnode.com', 
-                    'https://sepolia.chainnodes.org/61b7de01-6cc4-40dc-a6c2-b6e4a61bb042',
-                    'https://sepolia.drpc.org',
-                    'https://eth-sepolia.g.alchemy.com/v2/demo',
-                    'https://eth-sepolia.public.blastapi.io',
-                    'https://eth-sepolia.api.onfinality.io/public']
       
     },
     netId61:
@@ -351,16 +321,9 @@ module.exports = {
         }
       },
       ensSubdomainKey: 'etc-tornado',
-      firstDeploymentTransaction: '0x4d9232046d3503138525bb3b921e131153d02b436f9f81426f52929e50ab359e',
       proxy: '0xac97AB4fBd872ea762974CbBB0Ee72351afe16F3',
       multicall: '0xA52EE88C0F24EF8b96C3989cAb42cfC6008041A8',
       subgraphs: ['https://graph.torndao.com/subgraphs/name/tornadocash/etc-tornado-subgraph'],
-      defaultRpcs:  ['https://etc.etcdesktop.com',
-                     'https://etc.rivet.link',
-                     'https://etc.mytokenpocket.vip',
-                     'https://0xrpc.io/etc',
-                     'https://geth-at.etc-network.info',
-                     'https://besu-at.etc-network.info'],
       
     }
   }

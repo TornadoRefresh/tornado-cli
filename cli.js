@@ -2,6 +2,8 @@
 
 require('dotenv').config();
 const fs = require('fs');
+const http = require('http');
+const https = require('https');
 const axios = require('axios');
 const assert = require('assert');
 const snarkjs = require('@tornado/snarkjs');
@@ -17,7 +19,7 @@ const { toWei, fromWei, toBN, BN } = require('web3-utils');
 const BigNumber = require('bignumber.js');
 const program = require('commander');
 const { TornadoFeeOracleV4, TornadoFeeOracleV5 } = require('@tornado/tornado-oracles');
-const { defaultWithdrawalGasLimit } = require('@tornado/tornado-oracles/lib/config');
+const { defaultWithdrawalGasLimit, offchainOracleAddress } = require('@tornado/tornado-oracles/lib/config');
 const { SocksProxyAgent } = require('socks-proxy-agent');
 const is_ip_private = require('private-ip');
 const readline = require('readline');
@@ -32,6 +34,19 @@ const relayerRegistryAbi = require("./abis/RelayerRegistry.abi.json");
 const relayerAggregatorAbi = require('./abis/Aggregator.abi');
 const tornadoGovernanceAbi = require("./abis/Governance.abi.json");
 const stakingRewardsAbi = require("./abis/StakingRewards.abi.json");
+
+const offchainOracleAbi = [
+  {
+    inputs: [
+      { name: 'srcToken', type: 'address' },
+      { name: 'useSrcWrappers', type: 'bool' }
+    ],
+    name: 'getRateToEth',
+    outputs: [{ name: 'weightedRate', type: 'uint256' }],
+    stateMutability: 'view',
+    type: 'function'
+  }
+];
 
 const relayerAggregatorAddress = config.deployments[`netId1`].relayerAggregator;
 const relayerRegistryAddress = config.deployments[`netId1`].relayerRegistry;
@@ -94,6 +109,7 @@ const RELAYERS_DATA_ABI = relayerAggregatorAbi.find(
  * @typedef RequestOptions
  * @type {Object}
  * @property {number} timeout Timeout in milliseconds
+ * @property {SocksProxyAgent} [httpAgent] Proxy agent instance, if user selected Tor proxy
  * @property {SocksProxyAgent} [httpsAgent] Proxy agent instance, if user selected Tor proxy
  * @property {Object} [headers] Headers for request, for exmple, User-Agent, if needed
  */
@@ -586,7 +602,7 @@ async function generateProof({ deposit, currency, amount, recipient, relayerAddr
  * @param noteString Note to withdraw
  * @param recipient Recipient address
  */
-async function withdraw({ deposit, currency, amount, recipient, relayerURL, refund, privateKey }) {
+async function withdraw({ deposit, currency, amount, recipient, relayerURL, refund, privateKey, maxFee = 20 }) {
   const { web3Instance, signerAddress, tornadoProxyAddress, requestOptions, feeOracle, tornadoInstanceAddress, tornadoProxyContract, netSymbol, netId, shouldPromptConfirmation } = globals;
   if (currency === netSymbol.toLowerCase() && refund && refund !== '0') {
     throw new Error('The ETH purchase is supposed to be 0 for ETH withdrawals');
@@ -666,11 +682,20 @@ async function withdraw({ deposit, currency, amount, recipient, relayerURL, refu
 
 
 
-    const { rewardAccount, netId: relayerNetId, ethPrices, tornadoServiceFee } = relayerInfo;
+    const { rewardAccount, netId: relayerNetId, tornadoServiceFee } = relayerInfo;
     assert(relayerNetId === (await web3Instance.net.getId()) || relayerNetId === '*', 'This relay is for different network');
     console.log('Relay address:', rewardAccount);
 
     const decimals = config.deployments[`netId${netId}`]['tokens'][currency].decimals;
+
+    // Token price comes from our own RPC, the relayer must not be able to choose it
+    let tokenPriceInEth;
+    if (netId === 1 && currency !== 'eth') {
+      const priceOracle = new web3Instance.Contract(offchainOracleAbi, offchainOracleAddress);
+      const rate = await priceOracle.methods.getRateToEth(config.deployments.netId1.tokens[currency].tokenAddress, true).call();
+      tokenPriceInEth = toBN(rate).mul(toBN(10).pow(toBN(decimals))).div(toBN(toWei('1'))).toString();
+      if (tokenPriceInEth === '0') throw new Error('Cannot get token price from RPC, unable to calculate relayer fee');
+    }
 
     const merkleWithdrawalProof = await generateMerkleProof(deposit, currency, amount);
 
@@ -706,20 +731,26 @@ async function withdraw({ deposit, currency, amount, recipient, relayerURL, refu
       amount,
       decimals,
       refund,
-      tokenPriceInEth: ethPrices?.[currency]
+      tokenPriceInEth
     });
+
+    const amountInWei = toBN(fromDecimals({ amount, decimals }));
+    const feePercent = new BigNumber(toBN(totalWithdrawalFeeViaRelayer).toString()).div(amountInWei.toString()).times(100);
+    if (!feePercent.lte(maxFee)) {
+      throw new Error(`Total relayer fee is ${feePercent.toFixed(2)}% of the note, the limit is ${maxFee}%. Wait for lower gas price, choose another relayer or raise the limit with --max-fee`);
+    }
 
     const { proof, args } = await calculateDataForRelayer(totalWithdrawalFeeViaRelayer);
 
     console.log('Sending withdraw transaction through relay');
 
     /** Relayer fee details **/
-    console.log('Relayer fee: ', rmDecimalBN(fromWei(toBN(relayerFee)), 12), `${currency.toUpperCase()}`);
-    console.log('Total fees: ', rmDecimalBN(fromWei(toBN(totalWithdrawalFeeViaRelayer)), 12), `${currency.toUpperCase()}`);
-    const toReceive = toBN(fromDecimals({ amount, decimals })).sub(toBN(totalWithdrawalFeeViaRelayer));
+    console.log('Relayer fee: ', toDecimals(toBN(relayerFee), decimals, 12), `${currency.toUpperCase()}`);
+    console.log('Total fees: ', toDecimals(toBN(totalWithdrawalFeeViaRelayer), decimals, 12), `${currency.toUpperCase()} (${feePercent.toFixed(2)}%)`);
+    const toReceive = amountInWei.sub(toBN(totalWithdrawalFeeViaRelayer));
     console.log(
       'Amount to receive: ',
-      rmDecimalBN(fromWei(toReceive), 12),
+      toDecimals(toReceive, decimals, 12),
       `${currency.toUpperCase()}`,
       toBN(refund).gt(toBN(0)) ? ` + ${rmDecimalBN(fromWei(refund), 12)} ${netSymbol}` : ''
     );
@@ -1046,83 +1077,15 @@ async function waitForTxReceipt({ txHash, attempts = 60, delay = 1000 }) {
 }
 
 /**
- * Select one of default RPCs that works correctly
- * @param {number | string} chainId
- * @param {EventType} eventType Possible type of events in Tornado: deposit, withdrawal or fetch relayers
- * @param {boolean} [isSubgraphAvailable=false] If subgraph for required user action is already available, we can lower requirements for RPC (for example,
- * if we can fetch all deposit events from subgraph, we shouldn't require archive node)
- * @returns {Promise<string>} Full RPC link
+ * Get RPC link for the chain from environment, there are no default RPCs
+ * @param {number | string} [chainId]
+ * @param {string} [hint] Additional option for the error message
+ * @returns {string} Full RPC link
  */
-async function selectDefaultRpc(chainId, eventType, isSubgraphAvailable = false) {
-  const candidates = config.deployments[`netId${chainId}`].defaultRpcs;
-
-  for (const candidate of candidates) {
-    const localWeb3 = await createWeb3Instance(candidate);
-
-    try {
-      if (!(await localWeb3.net.isListening())) throw new Error('Cannot connect to websocket provider');
-
-      if (eventType === "relayer") {
-        const relayerRegistryContract = new localWeb3.Contract(relayerRegistryAbi, relayerRegistryAddress);
-        const registeredRelayers = loadCachedEvents({ type: "relayer" });
-
-        if (registeredRelayers.length > 0) {
-          const relayerAggregatorContract = new localWeb3.Contract(relayerAggregatorAbi, relayerAggregatorAddress);
-          const multicall3Contract = new localWeb3.Contract(MULTICALL3_ABI, MULTICALL3_ADDRESS);
-
-          const testHashes = registeredRelayers.slice(0, 3).map(r => r.ensHash);
-          const calls = testHashes.map((hash) => ({
-            target: relayerAggregatorAddress,
-            allowFailure: true,
-            callData: relayerAggregatorContract.methods.relayersData([hash], relayerSubdomains).encodeABI()
-          }));
-
-          try {
-            const results = await multicall3Contract.methods.aggregate3(calls).call();
-            const hasValidResult = Array.isArray(results) && results.some(
-              (entry) => entry.success && entry.returnData && entry.returnData !== '0x'
-            );
-            if (!hasValidResult) {
-              throw new Error("All aggregate3 relayersData subcalls failed or reverted");
-            }
-          } catch (e) {
-            throw new Error(`RPC cannot handle relayersData call: ${e.message || e}`);
-          }
-        }
-
-        const lastBlock = await localWeb3.getBlockNumber();
-        const lastCachedBlock = registeredRelayers.length > 0
-          ? registeredRelayers[registeredRelayers.length - 1].blockNumber
-          : relayerRegistryDeployedBlockNumber;
-        const fromBlock = isSubgraphAvailable ? lastBlock - 1000 : lastCachedBlock;
-        const toBlock = isSubgraphAvailable ? lastBlock : lastCachedBlock + 1000;
-        await relayerRegistryContract.getPastEvents("RelayerRegistered", { fromBlock, toBlock });
-      }
-      else if (eventType === "withdrawal") {
-        const oldTransactionHash = config.deployments[`netId${chainId}`].firstDeploymentTransaction;
-        const testReceipt = await localWeb3.getTransactionReceipt(oldTransactionHash);
-
-        const netSymbol = getCurrentNetworkSymbol(chainId).toLowerCase();
-        const [tornadoInstanceAmount, tornadoInstanceAddress] = Object.entries(config.deployments[`netId${chainId}`]['tokens'][netSymbol].instanceAddress)[0];;
-        const instanceDeployedBlockNumber = config.deployments[`netId${chainId}`]['tokens'][netSymbol].deployedBlockNumber[tornadoInstanceAmount];
-        const tornadoInstanceContract = new localWeb3.Contract(tornadoInstanceAbi, tornadoInstanceAddress);
-
-        if (!testReceipt) throw new Error("RPC cannot get receipt of old transaction");
-        const lastBlock = await localWeb3.getBlockNumber();
-        const fromBlock = isSubgraphAvailable ? lastBlock - 1000 : instanceDeployedBlockNumber;
-        const toBlock = isSubgraphAvailable ? lastBlock : instanceDeployedBlockNumber + 1000;
-        await tornadoInstanceContract.getPastEvents("Deposit", { fromBlock, toBlock });
-      }
-      else await localWeb3.getBlockNumber();
-
-      console.log("Selected RPC: " + candidate);
-      return candidate;
-    } catch (e) {
-      console.log(e)
-    }
-  }
-
-  throw new Error("All default RPC cannot be used, provide a working one");
+function getRpcFromEnv(chainId, hint = '--rpc <URL>') {
+  const rpc = chainId && process.env[`RPC_URL_${chainId}`];
+  if (!rpc) throw new Error(`RPC is not specified, use ${hint}${chainId ? ` or set RPC_URL_${chainId} in .env file` : ''}`);
+  return rpc;
 }
 
 /**
@@ -1342,7 +1305,8 @@ async function getRelayers(chainId) {
 
         if (statusData.rewardAccount && isHealthy && addressMatch) {
           console.log(`✓ Available: ${relayer.hostname}`);
-          return { ...relayer, ...statusData };
+          // On-chain data goes last, relayer must not be able to override its stake or hostname
+          return { ...statusData, ...relayer };
         }
 
         if (!addressMatch && statusData.rewardAccount) {
@@ -1429,6 +1393,10 @@ function pickWeightedRandomRelayer(relayers) {
     minFee = 0.01
     maxFee = 0.3
   }
+
+  // Fee is reported by the relayer itself: a non-numeric value would break the weights, a too high one has zero weight
+  relayers = relayers.filter(({ tornadoServiceFee: fee }) => typeof fee === 'number' && fee >= 0 && fee < (maxFee || 0.53))
+  if (relayers.length === 0) throw new Error('There are no relayers with acceptable fee. Provide relayer manually with `--relayer` cmd option')
 
   const weightsScores = relayers.map((el) => calculateScore(el, minFee, maxFee))
   const totalWeight = weightsScores.reduce((acc, curr) => {
@@ -1882,6 +1850,10 @@ async function claimStakingRewards(){
 async function createWeb3Instance(rpc) {
   const { torPort } = globals;
 
+  if (torPort && !/^https?:\/\//.test(rpc) && !rpc.includes('ipc')) {
+    throw new Error('Only http(s) RPC can be used with Tor');
+  }
+
   let web3;
   if (torPort && rpc.startsWith('https')) {
     web3Options = { agent: { https: new SocksProxyAgent('socks5h://127.0.0.1:' + torPort) }, timeout: 20000 };
@@ -1893,7 +1865,7 @@ async function createWeb3Instance(rpc) {
     console.log('Using ipc connection');
     web3 = new Web3(new Web3.providers.IpcProvider(rpc, {}), null, { transactionConfirmationBlocks: 1 });
   } else if (rpc.startsWith('ws') || rpc.startsWith('wss')) {
-    console.log('Using websocket connection (Note: Tor is not supported for Websocket providers)');
+    console.log('Using websocket connection');
     web3Options = {
       clientConfig: { keepalive: true, keepaliveInterval: -1 },
       reconnect: { auto: true, delay: 1000, maxAttempts: 10, onTimeout: false }
@@ -1936,17 +1908,19 @@ async function initNetwork({ rpc, chainId, privateKey, torPort, onlyRpc, eventTy
 
   if (torPort) {
     globals.torPort = torPort;
+    const torAgent = new SocksProxyAgent('socks5h://127.0.0.1:' + torPort);
+    // Libraries (gas and price oracles) and cross-protocol redirects use default agents, they must not bypass Tor
+    http.globalAgent = torAgent;
+    https.globalAgent = torAgent;
     globals.requestOptions = {
       ...globals.requestOptions,
-      httpsAgent: new SocksProxyAgent('socks5h://127.0.0.1:' + torPort),
+      httpAgent: torAgent,
+      httpsAgent: torAgent,
       headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; rv:91.0) Gecko/20100101 Firefox/91.0' }
     };
   }
 
-  if (chainId && !rpc) {
-    const subgraphUrl = onlyRpc ? null : await selectDefaultGraph(chainId, eventType)
-    rpc = await selectDefaultRpc(chainId, eventType, !!subgraphUrl)
-  }
+  if (!rpc) rpc = getRpcFromEnv(chainId);
 
   globals.web3Instance = await createWeb3Instance(rpc)
   globals.netId = await globals.web3Instance.getChainId()
@@ -1960,10 +1934,9 @@ async function initNetwork({ rpc, chainId, privateKey, torPort, onlyRpc, eventTy
   // Create web3 instance to fetch relayer on mainnet, if user want to get relayers list or withdraw, but he didn't provide relayer link
   if (!relayer && !privateKey && (eventType === 'relayer' || eventType === 'withdrawal')) {
     if (globals.netId === 1) globals.relayerWeb3Instance = globals.web3Instance;
-    else {
-      const subgraphUrl = onlyRpc ? null : await selectDefaultGraph(1, 'relayer');
-      const relayerRPC = await selectDefaultRpc(1, 'relayer', subgraphUrl);
-      globals.relayerWeb3Instance = await createWeb3Instance(relayerRPC);
+    else if (eventType === 'relayer' || !process.env.PRIVATE_KEY) {
+      const hint = eventType === 'relayer' ? '--rpc <mainnet URL>' : '--relayer <URL>';
+      globals.relayerWeb3Instance = await createWeb3Instance(getRpcFromEnv(1, hint));
     }
   }
 
@@ -1973,6 +1946,7 @@ async function initNetwork({ rpc, chainId, privateKey, torPort, onlyRpc, eventTy
   if (isIpPrivate || rpc.includes('localhost') || onlyRpc) {
     console.log('Only RPC mode');
     globals.useOnlyRpc = true;
+    globals.feeOracle.oracle.legacy.offChainOracles = {}; // no third-party gas price sites
   }
 
   if (!globals.useOnlyRpc) {
@@ -2050,9 +2024,10 @@ async function init({ rpc, chainId, currency = 'dai', amount = '100', privateKey
 
 async function main() {
   program
-    .option('-r, --rpc <URL>', 'The RPC that CLI should interact with')
+    .option('-r, --rpc <URL>', 'The RPC that CLI should interact with, required if RPC_URL_<chain id> is not set in .env file')
     .option('-R, --relayer <URL>', 'Withdraw via relayer')
     .option('-T, --tor-port <PORT>', 'Optional tor port')
+    .option('-m, --max-fee <PERCENT>', 'Maximum total relayer fee (gas included) in percent of the note amount, 20 by default', Number)
     .option('-p, --private-key <KEY>', "Wallet private key - If you didn't add it to .env file and it is needed for operation")
     .option('-N --noconfirmation', 'No confirmation mode - Does not query confirmation ')
     .option('-L, --local-mode', 'Local node mode - Does not submit signed transaction to the node')
@@ -2083,7 +2058,8 @@ async function main() {
         recipient,
         refund,
         privateKey: program.privateKey,
-        relayerURL: program.relayer
+        relayerURL: program.relayer,
+        maxFee: program.maxFee
       });
     });
   program
@@ -2201,7 +2177,7 @@ async function main() {
     });
   program
     .command("listRelayers <chain_id>")
-    .description("Check available relayers on selected chain. If you wantue non-default RPC, you should provide ONLY mainnet RPC urls")
+    .description("Check available relayers on selected chain. You should provide ONLY mainnet RPC url")
     .action(async (chainId) => {
       await initNetwork({ ...program, chainId: 1, eventType: 'relayer' })
       const availableRelayers = await getRelayers(chainId);

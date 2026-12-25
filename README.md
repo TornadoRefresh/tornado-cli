@@ -73,7 +73,7 @@ tornado-cli.exe deposit <currency> <amount> [chain_id] --private-key <private ke
 
 Use `--private-key <private key>` only if you didn't add it to `.env` file.
 
-Option `--rpc` is optional, if you select `chain_id` and wouldn't provide it, it will be automatically selected from list of default RPCs.
+There are no default RPCs: use `--rpc`, or set `RPC_URL_<chain_id>` in `.env` file and select `chain_id`. RPC sees your IP address (without Tor or VPN) and requests, so use your own node or an RPC you trust. The precompiled `tornado-cli.exe` still has default RPCs until it is rebuilt, always use `--rpc` with it.
 
 ##### Example:
 
@@ -94,10 +94,12 @@ Sender account ETH balance is 103.361652048361352542
 $ node cli.js withdraw <note> <recipient> --rpc <rpc url> --relayer <relayer url> --private-key <private key>
 ```
 
-Note that `--relayer <relayer url>`, `--tor <torPort>` and `--rpc <rpc url>` are optional parameters, and use `--private-key <private key>` only if you want to withdraw without relayer.
-If you won't provide RPC link, withdrawal will be made via default RPC for the chain to which note belongs.
+Note that `--relayer <relayer url>` and `--tor <torPort>` are optional parameters, and use `--private-key <private key>` only if you want to withdraw without relayer.
+If you won't provide RPC link, `RPC_URL_<chain_id>` from `.env` file will be used for the chain to which note belongs.
 
-If you won't provide relayer link, it will be automatically select from all registered relayers using official relayer selection formula.
+If you won't provide relayer link, it will be automatically select from all registered relayers using official relayer selection formula. Relayers are registered on Ethereum Mainnet, so for notes on other chains it requires `RPC_URL_1` in `.env` file.
+
+The total relayer fee (gas included) is limited to 20% of the note amount, use `--max-fee <percent>` to change the limit, for example, when gas price is high.
 
 If you want to compare relayers info and select by yourself, you can use `listRelayers` command to get list of available relayers for your chain or just don't specify relayer at all - it will fetch relayer autimatic, as in UI.
 
@@ -150,7 +152,7 @@ Creating deposit transaction with `depositInvoice` only requires valid deposit n
 $ node cli.js depositInvoice <invoice> --rpc <rpc url> --tor <tor port>
 ```
 
-Parameter `--rpc <rpc url>` is optional, if you don't provide it, default RPC (corresponding to note chain) will be used.
+If you don't provide `--rpc <rpc url>`, `RPC_URL_<chain_id>` from `.env` file (corresponding to note chain) will be used.
 
 ##### Example:
 
