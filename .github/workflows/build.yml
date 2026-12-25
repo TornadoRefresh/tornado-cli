@@ -1,0 +1,77 @@
+name: build
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  pull_request:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build executable
+        run: |
+          docker build -t tornado-cli .
+          mkdir dist
+          docker run --rm tornado-cli cat tornado-cli.exe > dist/tornado-cli.exe
+      - name: Compare with the committed executable
+        run: |
+          sha256sum tornado-cli.exe dist/tornado-cli.exe
+          cmp tornado-cli.exe dist/tornado-cli.exe || (echo "::error::tornado-cli.exe doesn't match the sources, rebuild it as described in README" && false)
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tornado-cli
+          path: dist/tornado-cli.exe
+
+  windows:
+    runs-on: windows-latest
+    needs: build
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: tornado-cli
+      - name: Run executable
+        run: |
+          note=tornado-eth-0.1-1-0x$(printf 'ab%.0s' {1..62})
+          ./tornado-cli.exe --help > help.txt
+          grep "max-fee" help.txt
+          ./tornado-cli.exe parseNote $note > note.txt
+          grep "0x00b5f7e327aaeda580b92f40dc842ddd054584378b0bad65c2ec091bd04cf04d" note.txt
+          if ./tornado-cli.exe withdraw $note 0x00000000000000000000000000000000DeaDBeef > rpc.txt 2>&1; then
+            echo "::error::withdraw without RPC must fail" && false
+          fi
+          grep "RPC is not specified" rpc.txt
+
+  release:
+    runs-on: ubuntu-latest
+    needs: [build, windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check package.json version vs tag
+        run: |
+          [ "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")" ] || (echo "::error::Git tag doesn't match version in package.json" && false)
+      - name: Pack
+        run: |
+          mkdir dist
+          cp tornado-cli.exe dist/
+          git archive --format=zip --prefix="tornado-cli-$GITHUB_REF_NAME/" -o "dist/tornado-cli-$GITHUB_REF_NAME.zip" HEAD tornado-cli.exe circuits cache .env.example README.md
+          cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "$GITHUB_REF_NAME" --notes "Download and extract \`tornado-cli-$GITHUB_REF_NAME.zip\`, the executable needs the files next to it. Checksums are in \`SHA256SUMS\`, README describes how to reproduce the executable."
