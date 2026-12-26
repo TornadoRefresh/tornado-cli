@@ -51,7 +51,7 @@ Also, you can use VPN for CLI without Tor or even combine it.
 
 ##### Source verification for experienced users
 
-All code logic located in `cli.js`, other files is just testing scripts or static files. You can check or change any part of the code and at next `node cli.js` run changes will apply.
+All code logic located in `cli.js` (and `lib/tornado-index.js`, used only with `INDEX_URL`), other files is just testing scripts or static files. You can check or change any part of the code and at next `node cli.js` run changes will apply.
 
 Any user can check that the precompiled `tornado-cli.exe` matches the source code. To verify **tornado-cli.exe**:
 

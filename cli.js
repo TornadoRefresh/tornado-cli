@@ -23,6 +23,7 @@ const { defaultWithdrawalGasLimit, offchainOracleAddress } = require('@tornado/t
 const { SocksProxyAgent } = require('socks-proxy-agent');
 const is_ip_private = require('private-ip');
 const readline = require('readline');
+const { openIndex } = require('./lib/tornado-index');
 
 const prompt = readline.createInterface({ input: process.stdin, output: process.stdout });
 
@@ -141,6 +142,7 @@ const RELAYERS_DATA_ABI = relayerAggregatorAbi.find(
  * @property {string} netName Network (chain) human-readable name
  * @property {string} netSymbol Network main token symbol (ETH for Ethereum mainnet and so on)
  * @property {string} netId Network (chain) ID
+ * @property {Promise<TornadoIndex|null>} [poolIndex] Index with the newest deposits and withdrawals, null if it can't be used
  */
 
 /** @type {ProgramGlobals} */
@@ -168,7 +170,8 @@ const globals =
     stakingRewardsContract: undefined,
     netName: "Ethereum",
     netSymbol: "ETH",
-    netId: 1
+    netId: 1,
+    poolIndex: undefined
   }
 
 /** Generate random number of specified byte length */
@@ -239,6 +242,61 @@ async function printERC20Balance({ address, name, tokenAddress }) {
  * @property {MerkleTree} tree Builded merkle tree
  * @property {string} root Merkle tree root
  */
+
+/**
+ * Open index of Ethereum Mainnet events, if user configured it. It's stored in cache/index and updated from INDEX_URL, newer events come from RPC.
+ * Both are always asked about all pools at once, so they don't learn which one is used
+ * @returns {TornadoIndex|null}
+ */
+function getIndex() {
+  const { mirrors, publicKey } = config.index;
+  const { netId, useOnlyRpc, requestOptions, web3Instance } = globals;
+  if (netId !== 1 || mirrors.length === 0) return null;
+
+  return openIndex({
+    directory: './cache/index',
+    mirrors: useOnlyRpc ? [] : mirrors,
+    publicKey,
+    headers: requestOptions.headers,
+    call: (method, params) => new Promise((resolve, reject) => {
+      web3Instance._requestManager.send({ method, params }, (error, result) => error ? reject(error) : resolve(result));
+    })
+  });
+}
+
+/**
+ * Get index with all deposits and withdrawals up to the latest block
+ * @returns {Promise<TornadoIndex|null>}
+ */
+function getPoolIndex() {
+  async function sync() {
+    const index = getIndex();
+    if (index) console.log('Index of all Mainnet pools is synced to block', await index.sync());
+    return index;
+  }
+  if (globals.poolIndex === undefined) globals.poolIndex = sync();
+  return globals.poolIndex;
+}
+
+/**
+ * Get events from the index
+ * @param {Object} params Same as in `fetchEvents`
+ * @returns {Promise<Array|null>} null, if index is not configured or can't be used, then events must be loaded without it
+ */
+async function fetchIndexEvents({ type, currency, amount }) {
+  try {
+    if (type === 'relayer') {
+      const index = getIndex();
+      return index && (await index.relayers()).map(({ relayerAddress, ...relayer }) => ({ ...relayer, address: relayerAddress }));
+    }
+    const index = await getPoolIndex();
+    return index && (await index.events(`${currency}-${amount}`.toLowerCase()))[`${type}s`];
+  } catch (error) {
+    console.log(`Index can't be used, loading events without it: ${error.message}`);
+    if (type !== 'relayer') globals.poolIndex = null;
+    return null;
+  }
+}
 
 /**
  * Compute merkle tree and its root from array of cached deposit events
@@ -509,10 +567,21 @@ async function generateMerkleProof(deposit, currency, amount) {
 
   // Get all deposit events from smart contract and assemble merkle tree from them
   const cachedEvents = await fetchEvents({ type: 'deposit', currency, amount });
-  const { tree, leaves, root } = computeDepositEventsTree(cachedEvents);
+  const index = await getPoolIndex();
+  let root, leafIndex, path;
+  if (index) {
+    const noPath = { root: 0, leafIndex: -1 }; // contract doesn't know this root
+    path = await index.merkleProof(`${currency}-${amount}`.toLowerCase(), deposit.commitmentHex).catch(() => noPath);
+    root = bigInt(path.root).toString();
+    leafIndex = path.leafIndex;
+  } else {
+    const depositsTree = computeDepositEventsTree(cachedEvents);
+    root = depositsTree.root;
+    leafIndex = depositsTree.leaves.findIndex((commitment) => toBN(deposit.commitmentHex).toString(10) === commitment);
+    if (leafIndex >= 0) path = depositsTree.tree.path(leafIndex);
+  }
 
   // Validate that merkle tree is valid, deposit data is correct and note not spent.
-  const leafIndex = leaves.findIndex((commitment) => toBN(deposit.commitmentHex).toString(10) === commitment);
   let isValidRoot, isSpent;
   if (!multiCallAddress) {
     const callContract = await useMultiCall([
@@ -525,12 +594,17 @@ async function generateMerkleProof(deposit, currency, amount) {
     isValidRoot = await tornadoInstanceContract.methods.isKnownRoot(toHex(root)).call();
     isSpent = await tornadoInstanceContract.methods.isSpent(toHex(deposit.nullifierHash)).call();
   }
+  if (index && !isValidRoot) {
+    console.log("Contract doesn't know the merkle root from the index, loading events without it");
+    globals.poolIndex = null;
+    return generateMerkleProof(deposit, currency, amount);
+  }
   assert(isValidRoot === true, 'Merkle tree is corrupted');
   assert(isSpent === false, 'The note is already spent');
   assert(leafIndex >= 0, 'The deposit is not found in the tree');
 
   // Compute merkle proof of our commitment
-  const { pathElements, pathIndices } = tree.path(leafIndex);
+  const { pathElements, pathIndices } = path;
   return { root, pathElements, pathIndices };
 }
 
@@ -618,7 +692,7 @@ async function withdraw({ deposit, currency, amount, recipient, relayerURL, refu
     throw new Error('Recipient address is not valid');
   }
 
-  const allDeposits = loadCachedEvents({ type: 'deposit', currency, amount });
+  const allDeposits = (await fetchIndexEvents({ type: 'deposit', currency, amount })) || loadCachedEvents({ type: 'deposit', currency, amount });
   const depositEvent = allDeposits.find((e) => e.commitment === deposit.commitmentHex);
   if (!depositEvent) throw new Error('Deposit not found in cache, run syncEvents first.');
 
@@ -1478,6 +1552,9 @@ async function fetchEvents({ type, currency, amount }) {
     type = 'withdrawal';
   }
 
+  const indexEvents = await fetchIndexEvents({ type, currency, amount });
+  if (indexEvents) return indexEvents;
+
   const { netName, netId, instanceDeployedBlockNumber, useOnlyRpc, tornadoInstanceContract } = globals;
   const web3Instance = type === 'relayer' ? globals.relayerWeb3Instance : globals.web3Instance;
   const subgraph = useOnlyRpc ? null : await selectDefaultGraph(type === 'relayer' ? 1 : netId, type);
@@ -1683,17 +1760,20 @@ async function loadDepositData({ amount, currency, deposit }) {
   const depositEvent = cachedEvents.find(event => event.commitment === deposit.commitmentHex);
   if (!depositEvent) throw new Error('There is no related deposit, the note is invalid');
 
-  const { timestamp } = await web3Instance.getBlock(depositEvent.blockNumber);
+  // Index has time and sender of all but the newest deposits, so RPC is not asked about the note
+  const index = await getPoolIndex();
+  const { timestamp } = depositEvent.time ? { timestamp: depositEvent.time } : await web3Instance.getBlock(depositEvent.blockNumber);
   const txHash = depositEvent.transactionHash;
-  const isSpent = await tornadoInstanceContract.methods.isSpent(deposit.nullifierHex).call();
-  const receipt = await web3Instance.getTransactionReceipt(txHash);
+  const isSpent = (index && await index.isSpent(`${currency}-${amount}`.toLowerCase(), deposit.nullifierHex))
+    || await tornadoInstanceContract.methods.isSpent(deposit.nullifierHex).call();
+  const { from } = depositEvent.from ? depositEvent : await web3Instance.getTransactionReceipt(txHash);
 
   return {
     timestamp,
     txHash,
     isSpent,
     leafIndex: depositEvent.leafIndex,
-    from: receipt.from,
+    from,
     commitment: deposit.commitmentHex
   };
 }
@@ -1712,7 +1792,7 @@ async function loadWithdrawalData({ amount, currency, deposit }) {
     const fee = withdrawEvent.fee;
     const decimals = config.deployments[`netId${netId}`]['tokens'][currency].decimals;
     const withdrawalAmount = toBN(fromDecimals({ amount, decimals })).sub(toBN(fee));
-    const { timestamp } = await web3Instance.getBlock(withdrawEvent.blockNumber);
+    const { timestamp } = withdrawEvent.time ? { timestamp: withdrawEvent.time } : await web3Instance.getBlock(withdrawEvent.blockNumber);
     return {
       amount: toDecimals(withdrawalAmount, decimals, 9),
       txHash: withdrawEvent.transactionHash,

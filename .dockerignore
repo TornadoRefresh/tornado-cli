@@ -3,3 +3,4 @@
 node_modules
 tornado-cli.exe
 backup-tornado*
+cache/index

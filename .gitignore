@@ -4,3 +4,4 @@ node_modules
 backup-tornado-*
 backup-tornadoInvoice-*
 test
+cache/index
