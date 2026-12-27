@@ -1,7 +1,7 @@
 require('dotenv').config();
 
 module.exports = {
-  // Optional index of all Ethereum Mainnet events, see INDEX_URL in .env.example. Only manifests signed by this key are accepted
+  // Optional index of all Ethereum Mainnet events, see INDEX_URL in .env.example. This key signs the default one, others have their own key at the end: https://host#key
   index: {
     mirrors: (process.env.INDEX_URL || '').split(',').map((url) => url.trim()).filter(Boolean),
     publicKey: '888e7ca62d4649b49fcc4554ecefbd3c370b243f8cb10fb9abc75a5868abcccd'

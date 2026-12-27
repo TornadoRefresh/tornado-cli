@@ -122,6 +122,7 @@ const RELAYERS_DATA_ABI = relayerAggregatorAbi.find(
  * @property {Web3Eth} [web3Instance] Instance of Web3 Eth to interact with blockchain networks
  * @property {Web3Eth} [relayerWeb3Instance] Instance of Web3 Eth to interact with Ethereum Mainnet
  * @property {boolean} useOnlyRpc If true, use only RPC without third-party requests (IP detection, subgraph API)
+ * @property {boolean} shouldUpdateIndex If false, don't download the index from INDEX_URL, because user asked for only RPC mode
  * @property {boolean} shouldPromptConfirmation Ask user for confirmation in interactive mode for crucial actions (withdraw note, send money)
  * @property {boolean} shouldSubmitTx If false, don't broadcast signed transaction to the node
  * @property {number} [torPort] Port to send all requests through tor
@@ -152,6 +153,7 @@ const globals =
     web3Instance: undefined,
     relayerWeb3Instance: undefined,
     useOnlyRpc: false,
+    shouldUpdateIndex: true,
     shouldPromptConfirmation: true,
     shouldSubmitTx: true,
     torPort: undefined,
@@ -250,12 +252,12 @@ async function printERC20Balance({ address, name, tokenAddress }) {
  */
 function getIndex() {
   const { mirrors, publicKey } = config.index;
-  const { netId, useOnlyRpc, requestOptions, web3Instance } = globals;
+  const { netId, shouldUpdateIndex, requestOptions, web3Instance } = globals;
   if (netId !== 1 || mirrors.length === 0) return null;
 
   return openIndex({
     directory: './cache/index',
-    mirrors: useOnlyRpc ? [] : mirrors,
+    mirrors: shouldUpdateIndex ? mirrors : [],
     publicKey,
     headers: requestOptions.headers,
     call: (method, params) => new Promise((resolve, reject) => {
@@ -2024,7 +2026,10 @@ async function initNetwork({ rpc, chainId, privateKey, torPort, onlyRpc, eventTy
   const isIpPrivate = is_ip_private(rpcHost);
 
   if (isIpPrivate || rpc.includes('localhost') || onlyRpc) {
-    console.log('Only RPC mode');
+    // Private node turns off third-party requests, but not the index, which user has configured
+    globals.shouldUpdateIndex = !onlyRpc;
+    const isIndexUsed = globals.shouldUpdateIndex && Number(globals.netId) === 1 && config.index.mirrors.length > 0;
+    console.log(isIndexUsed ? 'Only RPC mode with index from INDEX_URL' : 'Only RPC mode');
     globals.useOnlyRpc = true;
     globals.feeOracle.oracle.legacy.offChainOracles = {}; // no third-party gas price sites
   }
@@ -2111,7 +2116,7 @@ async function main() {
     .option('-p, --private-key <KEY>', "Wallet private key - If you didn't add it to .env file and it is needed for operation")
     .option('-N --noconfirmation', 'No confirmation mode - Does not query confirmation ')
     .option('-L, --local-mode', 'Local node mode - Does not submit signed transaction to the node')
-    .option('-o, --only-rpc', 'Only rpc mode - Does not enable subgraph api nor remote ip detection');
+    .option('-o, --only-rpc', 'Only rpc mode - Does not enable subgraph api, remote ip detection nor index download');
   program
     .command('deposit <currency> <amount> [chain_id]')
     .description(
