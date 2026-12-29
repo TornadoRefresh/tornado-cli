@@ -45,7 +45,7 @@ And you can run it with command `node cli.js -h`. Note, that in examples below I
 
 If you want to use Tor connection to conceal ip address, install [Tor Browser](https://www.torproject.org/download/) and add `--tor-port 9150` for `cli.js` if you connect tor with browser. (For non tor-browser tor service you can use the default 9050 port).
 
-Note that you should reset your tor connection by restarting the browser every time when you deposit & withdraw otherwise you will have the same exit node used for connection.
+Each run uses new Tor circuits, one for RPC and another for relayers. A node given as `localhost` or a private IP address (for example `192.168.1.5`) is connected directly, everything else goes through Tor.
 
 Also, you can use VPN for CLI without Tor or even combine it.
 
@@ -71,7 +71,7 @@ Any user can check that the precompiled `tornado-cli.exe` matches the source cod
 tornado-cli.exe deposit <currency> <amount> [chain_id] --private-key <private key> --rpc <rpc link>
 ```
 
-Use `--private-key <private key>` only if you didn't add it to `.env` file.
+Use `--private-key <private key>` only if you didn't add it to `.env` file. Other users of the computer can see command arguments, so `.env` is safer.
 
 There are no default RPCs: use `--rpc`, or set `RPC_URL_<chain_id>` in `.env` file and select `chain_id`. RPC sees your IP address (without Tor or VPN) and requests, so use your own node or an RPC you trust.
 
@@ -94,12 +94,14 @@ Sender account ETH balance is 103.361652048361352542
 $ node cli.js withdraw <note> <recipient> --rpc <rpc url> --relayer <relayer url> --private-key <private key>
 ```
 
-Note that `--relayer <relayer url>` and `--tor <torPort>` are optional parameters, and use `--private-key <private key>` only if you want to withdraw without relayer.
+Instead of `<note>` you can give the path of its backup file, then the note doesn't get into the history of your terminal.
+
+Note that `--relayer <relayer url>` and `--tor-port <port>` are optional parameters, and use `--private-key <private key>` only if you want to withdraw without relayer.
 If you won't provide RPC link, `RPC_URL_<chain_id>` from `.env` file will be used for the chain to which note belongs.
 
 If you won't provide relayer link, it will be automatically select from all registered relayers using official relayer selection formula. Relayers are registered on Ethereum Mainnet, so for notes on other chains it requires `RPC_URL_1` in `.env` file.
 
-The total relayer fee (gas included) is limited to 20% of the note amount, use `--max-fee <percent>` to change the limit, for example, when gas price is high.
+The total relayer fee (gas and ETH purchase included) is limited to 20% of the note amount, use `--max-fee <percent>` to change the limit, for example, when gas price is high.
 
 If you want to compare relayers info and select by yourself, you can use `listRelayers` command to get list of available relayers for your chain or just don't specify relayer at all - it will fetch relayer autimatic, as in UI.
 
@@ -115,9 +117,9 @@ Getting current state from tornado contract
 Generating SNARK proof
 Proof time: 9117.051ms
 Sending withdraw transaction through relay
-Transaction submitted through the relay. View transaction on etherscan https://etherscan.io/tx/0xcb21ae8cad723818c6bc7273e83e00c8393fcdbe74802ce5d562acad691a2a7b
-Transaction mined in block 17036120
-Done
+Looking for the withdrawal in events of the pool
+View transaction on block explorer https://etherscan.io/tx/0xcb21ae8cad723818c6bc7273e83e00c8393fcdbe74802ce5d562acad691a2a7b
+Done withdrawal from Tornado Cash
 ```
 
 ### (Optional) Creating Deposit Notes & Invoices offline
@@ -149,7 +151,7 @@ Backed up invoice as ./backup-tornadoInvoice-eth-0.1-5-0x1b680c7d.txt
 Creating deposit transaction with `depositInvoice` only requires valid deposit note created by `createNote` command, so that the deposit note could be stored without exposed anywhere.
 
 ```bash
-$ node cli.js depositInvoice <invoice> --rpc <rpc url> --tor <tor port>
+$ node cli.js depositInvoice <invoice> --rpc <rpc url> --tor-port <port>
 ```
 
 If you don't provide `--rpc <rpc url>`, `RPC_URL_<chain_id>` from `.env` file (corresponding to note chain) will be used.
@@ -157,7 +159,7 @@ If you don't provide `--rpc <rpc url>`, `RPC_URL_<chain_id>` from `.env` file (c
 ##### Example:
 
 ```bash
-node cli.js depositInvoice tornadoInvoice-eth-0.1-5-0x1b680c7dda0c2dd1b85f0fe126d49b16ed594b3cd6d5114db5f4593877a6b84f --rpc https://goerli.infura.io/v3/9aa3d95b3bc440fa88ea12eaa4456161 --tor 9150
+node cli.js depositInvoice tornadoInvoice-eth-0.1-5-0x1b680c7dda0c2dd1b85f0fe126d49b16ed594b3cd6d5114db5f4593877a6b84f --rpc https://goerli.infura.io/v3/9aa3d95b3bc440fa88ea12eaa4456161 --tor-port 9150
 Using tor network
 Your remote IP address is xx.xx.xx.xx from xx.
 Creating ETH 0.1 deposit for Goerli network.

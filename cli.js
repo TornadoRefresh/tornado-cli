@@ -6,6 +6,7 @@ const http = require('http');
 const https = require('https');
 const axios = require('axios');
 const assert = require('assert');
+const { inspect } = require('util');
 const snarkjs = require('@tornado/snarkjs');
 const crypto = require('crypto');
 const circomlib = require('@tornado/circomlib');
@@ -122,6 +123,7 @@ const RELAYERS_DATA_ABI = relayerAggregatorAbi.find(
  * @property {Web3Eth} [web3Instance] Instance of Web3 Eth to interact with blockchain networks
  * @property {Web3Eth} [relayerWeb3Instance] Instance of Web3 Eth to interact with Ethereum Mainnet
  * @property {boolean} useOnlyRpc If true, use only RPC without third-party requests (IP detection, subgraph API)
+ * @property {boolean} isNodePrivate If true, RPC is a node on this computer or in a local network
  * @property {boolean} shouldUpdateIndex If false, don't download the index from INDEX_URL, because user asked for only RPC mode
  * @property {boolean} shouldPromptConfirmation Ask user for confirmation in interactive mode for crucial actions (withdraw note, send money)
  * @property {boolean} shouldSubmitTx If false, don't broadcast signed transaction to the node
@@ -143,6 +145,7 @@ const RELAYERS_DATA_ABI = relayerAggregatorAbi.find(
  * @property {string} netName Network (chain) human-readable name
  * @property {string} netSymbol Network main token symbol (ETH for Ethereum mainnet and so on)
  * @property {string} netId Network (chain) ID
+ * @property {string} [rpc] RPC URL
  * @property {Promise<TornadoIndex|null>} [poolIndex] Index with the newest deposits and withdrawals, null if it can't be used
  */
 
@@ -153,11 +156,12 @@ const globals =
     web3Instance: undefined,
     relayerWeb3Instance: undefined,
     useOnlyRpc: false,
+    isNodePrivate: false,
     shouldUpdateIndex: true,
     shouldPromptConfirmation: true,
     shouldSubmitTx: true,
     torPort: undefined,
-    requestOptions: { timeout: 10000 },
+    requestOptions: { timeout: 10000, maxContentLength: 1e7 },
     multiCallAddress: undefined,
     tornadoProxyAddress: undefined,
     tornadoInstanceAddress: undefined,
@@ -173,6 +177,7 @@ const globals =
     netName: "Ethereum",
     netSymbol: "ETH",
     netId: 1,
+    rpc: undefined,
     poolIndex: undefined
   }
 
@@ -294,7 +299,7 @@ async function fetchIndexEvents({ type, currency, amount }) {
     const index = await getPoolIndex();
     return index && (await index.events(`${currency}-${amount}`.toLowerCase()))[`${type}s`];
   } catch (error) {
-    console.log(`Index can't be used, loading events without it: ${error.message}`);
+    console.log(`Index can't be used, loading events without it: ${describeError(error.message)}`);
     if (type !== 'relayer') globals.poolIndex = null;
     return null;
   }
@@ -340,7 +345,7 @@ async function submitTransaction(signedTX) {
       console.log(`View transaction on block explorer https://${getExplorerLink()}/tx/${txHash}`);
     })
     .on('error', function (e) {
-      console.error('on transactionHash error', e.message);
+      console.error('on transactionHash error', describeError(e.message));
     });
 }
 
@@ -379,6 +384,7 @@ async function generateTransaction(to, encodedData, value = 0, txType = 'other')
     // Generate EIP-1559 transaction
     if (netId == 1) {
       return {
+        chainId: netId, // otherwise web3 asks RPC again, and it can answer with another chain
         to: to,
         value: value,
         nonce: nonce,
@@ -442,7 +448,7 @@ function createDeposit({ nullifier, secret }) {
 
 async function backupNote({ currency, amount, netId, note, noteString }) {
   try {
-    fs.writeFileSync(`./backup-tornado-${currency}-${amount}-${netId}-${note.slice(0, 10)}.txt`, noteString, 'utf8');
+    fs.writeFileSync(`./backup-tornado-${currency}-${amount}-${netId}-${note.slice(0, 10)}.txt`, noteString, { mode: 0o600 });
     console.log('Backed up deposit note as', `./backup-tornado-${currency}-${amount}-${netId}-${note.slice(0, 10)}.txt`);
   } catch (e) {
     throw new Error('Writing backup note failed:', e);
@@ -534,11 +540,16 @@ async function deposit({ currency, amount, commitmentNote }) {
     console.log('Current allowance is', fromWei(allowance));
     if (toBN(allowance).lt(toBN(tokenAmount))) {
       console.log('Approving tokens for deposit');
-      await generateTransaction(tornTokenAddress, tornadoTokenInstanceContract.methods.approve(tornadoProxyAddress, tokenAmount).call(), 0, 'send')
+      // USDT can't change an allowance, which is not 0
+      const approvals = currency === 'usdt' && !toBN(allowance).isZero() ? [0, tokenAmount] : [tokenAmount];
+      for (const value of approvals) {
+        await generateTransaction(instanceTokenAddress, tornadoTokenInstanceContract.methods.approve(tornadoProxyAddress, value).encodeABI(), 0, 'send');
+        if (!globals.shouldSubmitTx) throw new Error('Nothing is deposited yet. Broadcast this approval first, then run the deposit again');
+      }
     }
 
     console.log('Submitting deposit transaction');
-    await generateTransaction(tornadoProxyAddress, tornadoProxyContract.methods.deposit(tornadoInstanceAddress, commitment, []).encodeABI());
+    await generateTransaction(tornadoProxyAddress, tornadoProxyContract.methods.deposit(tornadoInstanceAddress, commitment, []).encodeABI(), 0, 'send');
     await printERC20Balance({ address: tornadoInstanceAddress, name: 'Tornado contract' });
     await printERC20Balance({ address: signerAddress, name: 'Sender account' });
   }
@@ -565,7 +576,7 @@ async function deposit({ currency, amount, commitmentNote }) {
  * @return {Promise<MerkleProof>} Calculated valid merkle tree (proof)
  */
 async function generateMerkleProof(deposit, currency, amount) {
-  const { web3Instance, multiCallAddress, tornadoInstanceContract } = globals;
+  const { tornadoInstanceContract } = globals;
 
   // Get all deposit events from smart contract and assemble merkle tree from them
   const cachedEvents = await fetchEvents({ type: 'deposit', currency, amount });
@@ -573,7 +584,7 @@ async function generateMerkleProof(deposit, currency, amount) {
   let root, leafIndex, path;
   if (index) {
     const noPath = { root: 0, leafIndex: -1 }; // contract doesn't know this root
-    path = await index.merkleProof(`${currency}-${amount}`.toLowerCase(), deposit.commitmentHex).catch(() => noPath);
+    path = await index.sync().then(() => index.merkleProof(`${currency}-${amount}`.toLowerCase(), deposit.commitmentHex)).catch(() => noPath);
     root = bigInt(path.root).toString();
     leafIndex = path.leafIndex;
   } else {
@@ -583,26 +594,17 @@ async function generateMerkleProof(deposit, currency, amount) {
     if (leafIndex >= 0) path = depositsTree.tree.path(leafIndex);
   }
 
-  // Validate that merkle tree is valid, deposit data is correct and note not spent.
-  let isValidRoot, isSpent;
-  if (!multiCallAddress) {
-    const callContract = await useMultiCall([
-      [tornadoInstanceContract._address, tornadoInstanceContract.methods.isKnownRoot(toHex(root)).encodeABI()],
-      [tornadoInstanceContract._address, tornadoInstanceContract.methods.isSpent(toHex(deposit.nullifierHash)).encodeABI()]
-    ]);
-    isValidRoot = web3Instance.abi.decodeParameter('bool', callContract[0]);
-    isSpent = web3Instance.abi.decodeParameter('bool', callContract[1]);
-  } else {
-    isValidRoot = await tornadoInstanceContract.methods.isKnownRoot(toHex(root)).call();
-    isSpent = await tornadoInstanceContract.methods.isSpent(toHex(deposit.nullifierHash)).call();
-  }
+  // Validate that merkle tree is valid and deposit data is correct
+  // An older root from the index would be valid too, but it could tell its publisher who has loaded which data
+  const isValidRoot = index
+    ? (await tornadoInstanceContract.methods.getLastRoot().call()) === toHex(root)
+    : await tornadoInstanceContract.methods.isKnownRoot(toHex(root)).call();
   if (index && !isValidRoot) {
-    console.log("Contract doesn't know the merkle root from the index, loading events without it");
+    console.log("Merkle root from the index is not the latest one, loading events without it");
     globals.poolIndex = null;
     return generateMerkleProof(deposit, currency, amount);
   }
   assert(isValidRoot === true, 'Merkle tree is corrupted');
-  assert(isSpent === false, 'The note is already spent');
   assert(leafIndex >= 0, 'The deposit is not found in the tree');
 
   // Compute merkle proof of our commitment
@@ -679,7 +681,7 @@ async function generateProof({ deposit, currency, amount, recipient, relayerAddr
  * @param recipient Recipient address
  */
 async function withdraw({ deposit, currency, amount, recipient, relayerURL, refund, privateKey, maxFee = 20 }) {
-  const { web3Instance, signerAddress, tornadoProxyAddress, requestOptions, feeOracle, tornadoInstanceAddress, tornadoProxyContract, netSymbol, netId, shouldPromptConfirmation } = globals;
+  const { web3Instance, signerAddress, tornadoProxyAddress, requestOptions, feeOracle, tornadoInstanceAddress, tornadoInstanceContract, tornadoProxyContract, netSymbol, netId, shouldPromptConfirmation } = globals;
   if (currency === netSymbol.toLowerCase() && refund && refund !== '0') {
     throw new Error('The ETH purchase is supposed to be 0 for ETH withdrawals');
   }
@@ -703,13 +705,13 @@ async function withdraw({ deposit, currency, amount, recipient, relayerURL, refu
     if (shouldPromptConfirmation)
       await promptConfirmation("Continue withdrawal with risks to anonymity? [Y/n]: ")
   }
-  const withdrawInfo = await loadWithdrawalData({ amount, currency, deposit });
-  if (withdrawInfo) {
+  const withdrawals = await fetchEvents({ type: 'withdrawal', currency, amount });
+  if (withdrawals.some(({ nullifierHash }) => nullifierHash === deposit.nullifierHex)) {
     console.error("\nError: note has already been withdrawn. Use `compliance` command to check deposit and withdrawal info.\n");
     process.exit(1);
   }
 
-  if (global.chainId !== 1 && (privateKey || globals.privateKey)) {
+  if (!relayerURL && (privateKey || globals.privateKey)) {
     // using private key
 
     // check if the address of recepient matches with the account of provided private key from environment to prevent accidental use of deposit address for withdrawal transaction.
@@ -724,6 +726,8 @@ async function withdraw({ deposit, currency, amount, recipient, relayerURL, refu
       checkBalance !== 0,
       'You have 0 balance, make sure to fund account by withdrawing from tornado using relayer first'
     );
+    const isSpent = await tornadoInstanceContract.methods.isSpent(deposit.nullifierHex).call();
+    assert(isSpent === false, 'The note is already spent');
 
     const { proof, args } = await generateProof({ deposit, currency, amount, recipient, refund });
 
@@ -735,6 +739,13 @@ async function withdraw({ deposit, currency, amount, recipient, relayerURL, refu
       toBN(args[5]),
       'user_withdrawal'
     );
+
+    if (currency === netSymbol.toLowerCase()) {
+      await printETHBalance({ address: recipient, name: 'Recipient' });
+    }
+    else {
+      await printERC20Balance({ address: recipient, name: 'Recipient' });
+    }
   }
   else {
     let relayerInfo;
@@ -760,6 +771,7 @@ async function withdraw({ deposit, currency, amount, recipient, relayerURL, refu
 
     const { rewardAccount, netId: relayerNetId, tornadoServiceFee } = relayerInfo;
     assert(relayerNetId === (await web3Instance.net.getId()) || relayerNetId === '*', 'This relay is for different network');
+    assert(web3Utils.isAddress(rewardAccount), 'Relayer has an invalid address');
     console.log('Relay address:', rewardAccount);
 
     const decimals = config.deployments[`netId${netId}`]['tokens'][currency].decimals;
@@ -806,14 +818,14 @@ async function withdraw({ deposit, currency, amount, recipient, relayerURL, refu
       currency,
       amount,
       decimals,
-      refund,
+      refundInEth: refund.toString(),
       tokenPriceInEth
     });
 
     const amountInWei = toBN(fromDecimals({ amount, decimals }));
     const feePercent = new BigNumber(toBN(totalWithdrawalFeeViaRelayer).toString()).div(amountInWei.toString()).times(100);
     if (!feePercent.lte(maxFee)) {
-      throw new Error(`Total relayer fee is ${feePercent.toFixed(2)}% of the note, the limit is ${maxFee}%. Wait for lower gas price, choose another relayer or raise the limit with --max-fee`);
+      throw new Error(`Total relayer fee (with gas and ETH purchase) is ${feePercent.toFixed(2)}% of the note, the limit is ${maxFee}%. Wait for lower gas price, choose another relayer, a smaller ETH purchase or raise the limit with --max-fee`);
     }
 
     const { proof, args } = await calculateDataForRelayer(totalWithdrawalFeeViaRelayer);
@@ -834,8 +846,10 @@ async function withdraw({ deposit, currency, amount, recipient, relayerURL, refu
 
     if (globals.shouldPromptConfirmation) await promptConfirmation();
 
+    const fromBlock = await web3Instance.getBlockNumber();
+    let response;
     try {
-      const response = await axios.post(
+      response = await axios.post(
         relayerURL + '/v1/tornadoWithdraw',
         {
           contract: tornadoInstanceAddress,
@@ -844,22 +858,16 @@ async function withdraw({ deposit, currency, amount, recipient, relayerURL, refu
         },
         requestOptions
       );
-
-      const { id } = response.data;
-
-      const result = await getStatus(id, relayerURL, requestOptions);
-      console.log('STATUS', result);
     } catch (e) {
-      console.error(e.message);
+      if (e.response?.status < 500) throw new Error(`Relayer refused the withdrawal: ${inspect(e.response.data)}`);
+      console.error('No answer from the relayer:', e.message);
     }
+    if (response?.data?.id) await getStatus(response.data.id, relayerURL, requestOptions);
+
+    const txHash = await waitForWithdrawal({ deposit, currency, amount, fromBlock });
+    console.log(`View transaction on block explorer https://${getExplorerLink()}/tx/${txHash}`);
   }
 
-  if (currency === netSymbol.toLowerCase()) {
-    await printETHBalance({ address: recipient, name: 'Recipient' });
-  }
-  else {
-    await printERC20Balance({ address: recipient, name: 'Recipient' });
-  }
   console.log('Done withdrawal from Tornado Cash');
 }
 
@@ -891,7 +899,12 @@ async function send({ address, amount, tokenAddress }) {
       tokenDecimals = await erc20Contract.methods.decimals().call();
       tokenSymbol = await erc20Contract.methods.symbol().call();
     }
+    // RPC must not be able to choose decimals of known tokens
+    const knownTokens = [...Object.values(config.deployments.netId1.tokens), { tokenAddress: tornTokenAddress, decimals: 18 }];
+    const knownToken = knownTokens.find((token) => netId === 1 && token.tokenAddress?.toLowerCase() === tokenAddress.toLowerCase());
+    if (knownToken) tokenDecimals = knownToken.decimals;
     const toSend = new BigNumber(amount).times(BigNumber(10).pow(tokenDecimals));
+    console.log(`Sending ${amount} ${tokenSymbol} with ${tokenDecimals} decimals: ${toSend.toFixed()} units`);
     if (tokenBalance.lt(toSend)) {
       console.error(
         'You have',
@@ -921,50 +934,62 @@ async function send({ address, amount, tokenAddress }) {
     } else {
       console.log('Amount not defined, sending all available amounts');
       const gasPrice = new BigNumber(await feeOracle.getGasPrice('other'));
-      const gasLimit = new BigNumber(21000);
+      let gasLimit = new BigNumber(21000);
       if (netId == 1) {
-        const priorityFee = new BigNumber(await gasPrices(3));
-        toSend = balance.minus(gasLimit.times(gasPrice.plus(priorityFee)));
+        gasLimit = new BigNumber(await feeOracle.getGasLimit({ from: signerAddress, to: address, value: '0x1' })); // contracts need more
+        toSend = balance.minus(gasLimit.times(gasPrice).times(2)); // generateTransaction signs up to 2 * baseFee + tip
       } else {
         toSend = balance.minus(gasLimit.times(gasPrice));
       }
     }
-    await generateTransaction(address, null, toSend);
+    await generateTransaction(address, null, toSend, 'send');
     console.log('Sent', rmDecimalBN(toSend.div(BigNumber(10).pow(18))), netSymbol, 'to', address);
   }
 }
 
-function getStatus(id, relayerURL, options) {
-  return new Promise((resolve) => {
-    async function getRelayerStatus() {
-      const responseStatus = await axios.get(relayerURL + '/v1/jobs/' + id, options);
-
-      if (responseStatus.status === 200) {
-        const { txHash, status, confirmations, failedReason } = responseStatus.data;
-
-        console.log(`Current job status ${status}, confirmations: ${confirmations}`);
-
-        if (status === 'FAILED') {
-          throw new Error(status + ' failed reason:' + failedReason);
-        }
-
-        if (status === 'CONFIRMED') {
-          const receipt = await waitForTxReceipt({ txHash });
-          console.log(
-            `Transaction submitted through the relay. View transaction on block explorer https://${getExplorerLink()}/tx/${txHash}`
-          );
-          console.log('Transaction mined in block', receipt.blockNumber);
-          resolve(status);
-        }
-      }
-
-      setTimeout(() => {
-        getRelayerStatus(id, relayerURL);
-      }, 3000);
+/**
+ * Wait until relayer confirms the withdrawal, doesn't answer for a minute or needs more than 10 minutes
+ * @throws {Error} If relayer reports that withdrawal failed
+ */
+async function getStatus(id, relayerURL, options) {
+  for (let failures = 0, polls = 0; failures < 20 && polls < 200; polls++, await sleep(3000)) {
+    let job;
+    try {
+      job = (await axios.get(relayerURL + '/v1/jobs/' + id, options)).data;
+      if (!job?.status) throw new Error('no status in the answer');
+      failures = 0;
+    } catch (e) {
+      failures++;
+      console.error('Cannot get job status from the relayer:', e.message);
+      continue;
     }
+    console.log('Current job status %O, confirmations: %O', job.status, job.confirmations);
+    if (job.status === 'FAILED') throw new Error(`Relayer could not withdraw: ${inspect(job.failedReason)}`);
+    if (job.status === 'CONFIRMED') return;
+  }
+}
 
-    getRelayerStatus();
-  });
+/**
+ * Find the withdrawal in events of the whole pool, so RPC is not asked about the note, recipient or transaction
+ * @returns {Promise<string>} Transaction hash
+ */
+async function waitForWithdrawal({ deposit, currency, amount, fromBlock }) {
+  console.log('Looking for the withdrawal in events of the pool');
+  for (let attempt = 0; attempt < 12; attempt++) {
+    if (attempt) await sleep(5000);
+    try {
+      const index = await getPoolIndex();
+      if (index) await index.sync();
+      const events = index
+        ? await fetchEvents({ type: 'withdrawal', currency, amount })
+        : await globals.tornadoInstanceContract.getPastEvents('Withdrawal', { fromBlock, toBlock: 'latest' });
+      const event = events.find((e) => (e.nullifierHash || e.returnValues?.nullifierHash) === deposit.nullifierHex);
+      if (event) return event.transactionHash;
+    } catch (e) {
+      console.error('Cannot load events:', describeError(e.message));
+    }
+  }
+  throw new Error('The withdrawal is not found in events of the pool. It may still happen. To check it, run the same command again later, it stops if the note is already withdrawn');
 }
 
 function capitalizeFirstLetter(string) {
@@ -1132,27 +1157,6 @@ function getCurrentNetworkSymbol(chainId) {
 }
 
 /**
- * Waits for transaction to be mined
- * @param txHash Hash of transaction
- * @param attempts
- * @param delay
- */
-async function waitForTxReceipt({ txHash, attempts = 60, delay = 1000 }) {
-  let retryAttempt = 0;
-  while (retryAttempt < attempts) {
-    const result = await globals.web3Instance.getTransactionReceipt(txHash);
-    if (!result?.blockNumber) {
-      retryAttempt++;
-      await sleep(delay);
-      continue;
-    }
-    return result;
-  }
-
-  throw new Error(`Cannot get transaction receipt in ${attempts} retry attempts`);
-}
-
-/**
  * Get RPC link for the chain from environment, there are no default RPCs
  * @param {number | string} [chainId]
  * @param {string} [hint] Additional option for the error message
@@ -1218,7 +1222,7 @@ async function getRelayers(chainId) {
 
     const mainnetSubdomain = records[0] || '';
     const hostname = records[subdomainIndex] || '';
-    const isHostWithProtocol = typeof hostname === 'string' && hostname.includes('http');
+    const isPlainHost = /^[\w.-]+(:\d+)?$/.test(hostname);
 
     const isOwner =
       Boolean(relayer?.address) &&
@@ -1232,7 +1236,7 @@ async function getRelayers(chainId) {
       mainnetSubdomain &&
       curr.isRegistered &&
       hasMinBalance &&
-      !isHostWithProtocol
+      isPlainHost
     ) {
       acc.push({
         hostname,
@@ -1241,12 +1245,12 @@ async function getRelayers(chainId) {
         relayerAddress: relayer.address.toLowerCase()
       });
     } else {
-      console.warn(`Relayer ${relayer.ensName} invalid:`, {
+      console.warn('Relayer %O invalid:', relayer.ensName, {
         isOwner,
         hasTXT: Boolean(hostname),
         hasMinBalance,
         isRegistered: Boolean(curr?.isRegistered),
-        isHostWithoutProtocol: !isHostWithProtocol,
+        isPlainHost,
         isMainnetSubdomain: Boolean(mainnetSubdomain)
       });
     }
@@ -1305,7 +1309,7 @@ async function getRelayers(chainId) {
           }
         });
       } catch (err) {
-        console.error('Multicall3 chunk failed:', err.message);
+        console.error('Multicall3 chunk failed:', describeError(err.message));
       }
     }
 
@@ -1357,6 +1361,7 @@ async function getRelayers(chainId) {
         const res = await Promise.race([
           axios.get(`https://${relayer.hostname}/status`, {
             timeout: TIMEOUT_MS,
+            maxContentLength: 1e6,
             httpsAgent: globals.requestOptions.httpsAgent,
             httpAgent:  globals.requestOptions.httpAgent,
             headers:    globals.requestOptions.headers,
@@ -1562,7 +1567,10 @@ async function fetchEvents({ type, currency, amount }) {
   const subgraph = useOnlyRpc ? null : await selectDefaultGraph(type === 'relayer' ? 1 : netId, type);
 
   const cachedEvents = loadCachedEvents({ type, currency, amount });
-  const startBlock = cachedEvents.length ? cachedEvents[cachedEvents.length - 1].blockNumber + 1 : (type === "relayer" ? relayerRegistryDeployedBlockNumber : instanceDeployedBlockNumber);
+  const isPoolEvent = type !== 'relayer';
+  const lastCachedBlock = cachedEvents.length ? cachedEvents[cachedEvents.length - 1].blockNumber : 0;
+  // The last cached event can be the user's own withdrawal, so requests for a pool start from a round block
+  const startBlock = cachedEvents.length ? (isPoolEvent ? lastCachedBlock - lastCachedBlock % 10000 : lastCachedBlock + 1) : (type === "relayer" ? relayerRegistryDeployedBlockNumber : instanceDeployedBlockNumber);
 
   if (type !== "relayer") {
     console.log('Loaded cached', amount, currency.toUpperCase(), type, 'events for', startBlock, 'block');
@@ -1579,7 +1587,8 @@ async function fetchEvents({ type, currency, amount }) {
 
     try {
       const cachedEvents = loadCachedEvents({ type, currency, amount });
-      const events = cachedEvents.concat(fetchedEvents);
+      const last = cachedEvents.length ? cachedEvents[cachedEvents.length - 1].blockNumber : 0;
+      const events = cachedEvents.concat(fetchedEvents.filter(({ blockNumber }) => blockNumber > last));
       fs.writeFileSync(getEventsFilePath(type, currency, amount), JSON.stringify(events, null, 2), { flag: 'w+', encoding: 'utf-8' });
     } catch (error) {
       console.log(error)
@@ -1595,7 +1604,7 @@ async function fetchEvents({ type, currency, amount }) {
       const eventNameInContract = type === "relayer" ? "RelayerRegistered" : capitalizeFirstLetter(type);
       console.log('Querying latest events from RPC');
 
-      for (let i = startBlock; i < targetBlock; i += chunks) {
+      for (let i = startBlock; i <= targetBlock; i += chunks) {
         let mapFunction;
         if (type === "relayer")
           mapFunction = ({ blockNumber, returnValues: { relayer, relayerAddress, ensName } }) => ({ blockNumber, ensHash: relayer, ensName, address: relayerAddress });
@@ -1611,12 +1620,12 @@ async function fetchEvents({ type, currency, amount }) {
           if (fetchedEvents.length === 0) continue;
           await updateCache(fetchedEvents.map(mapFunction));
         } catch (err) {
-          console.error(`Failed fetching ${type} events from node on block ${i}: `, err)
-          process.exit(1);
+          console.error(`Failed fetching ${type} events from node on block ${i}: `, describeError(err))
+          throw err;
         }
       }
     } catch (error) {
-      console.log(error);
+      console.log(describeError(error));
       throw new Error('Error while updating cache');
     }
   }
@@ -1671,6 +1680,7 @@ async function fetchEvents({ type, currency, amount }) {
         return queryResult.map(mapFunction);
       } catch (error) {
         console.error(error);
+        throw error;
       }
     }
 
@@ -1678,7 +1688,7 @@ async function fetchEvents({ type, currency, amount }) {
       console.log('Querying latest events from subgraph');
       const latestBlock = await web3Instance.getBlockNumber();
       try {
-        for (let i = startBlock; i < latestBlock;) {
+        for (let i = startBlock - 1; i < latestBlock;) { // query is for blocks after i
           let result = await queryFromGraph(i);
           if (Object.keys(result).length === 0) break;
           const resultBlockNumber = result[result.length - 1].blockNumber;
@@ -1702,7 +1712,7 @@ async function fetchEvents({ type, currency, amount }) {
   }
 
   const updatedEvents = loadCachedEvents({ type, currency, amount })
-  const updatedBlock = updatedEvents[updatedEvents.length - 1].blockNumber;
+  const updatedBlock = updatedEvents[updatedEvents.length - 1]?.blockNumber;
   console.log('Cache updated for Tornado', type === 'relayer' ? type : `${amount} ${currency.toUpperCase()} instance to block`, updatedBlock, 'successfully');
   console.log(`Total ${type}s:`, updatedEvents.length);
   return updatedEvents;
@@ -1710,9 +1720,10 @@ async function fetchEvents({ type, currency, amount }) {
 
 /**
  * Parses Tornado Cash note
- * @param {string} noteString the note
+ * @param {string} noteString the note or path of its backup file
  */
 function parseNote(noteString) {
+  if (fs.existsSync(noteString)) noteString = fs.readFileSync(noteString, 'utf8');
   const noteRegex = /tornado-(?<currency>\w+)-(?<amount>[\d.]+)-(?<netId>\d+)-0x(?<note>[0-9a-fA-F]{124})/g;
   const match = noteRegex.exec(noteString);
   if (!match) {
@@ -1738,7 +1749,7 @@ function parseNote(noteString) {
  * @param invoiceString the note
  */
 function parseInvoice(invoiceString) {
-  const noteRegex = /tornadoInvoice-(?<currency>\w+)-(?<amount>[\d.]+)-(?<netId>\d+)-0x(?<commitmentNote>[0-9a-fA-F]{64})/g;
+  const noteRegex = /tornadoInvoice-(?<currency>\w+)-(?<amount>[\d.]+)-(?<netId>\d+)-0x(?<commitmentNote>[0-9a-fA-F]{64})\b/g;
   const match = noteRegex.exec(invoiceString);
   if (!match) {
     throw new Error('The invoice has invalid format');
@@ -1756,19 +1767,29 @@ function parseInvoice(invoiceString) {
   };
 }
 
+/** Error text without path of the RPC URL, it can have an API key */
+function describeError(error) {
+  const { rpc } = globals;
+  return rpc ? inspect(error).replaceAll(rpc, new URL(rpc).host) : inspect(error);
+}
+
+/** Get time of a block, null if the node is not private */
+async function getPrivateBlockTime(blockNumber) {
+  return globals.isNodePrivate ? (await globals.web3Instance.getBlock(blockNumber)).timestamp : null;
+}
+
 async function loadDepositData({ amount, currency, deposit }) {
-  const { web3Instance, tornadoInstanceContract } = globals;
+  const { web3Instance } = globals;
   const cachedEvents = await fetchEvents({ type: 'deposit', currency, amount });
   const depositEvent = cachedEvents.find(event => event.commitment === deposit.commitmentHex);
   if (!depositEvent) throw new Error('There is no related deposit, the note is invalid');
 
-  // Index has time and sender of all but the newest deposits, so RPC is not asked about the note
-  const index = await getPoolIndex();
-  const { timestamp } = depositEvent.time ? { timestamp: depositEvent.time } : await web3Instance.getBlock(depositEvent.blockNumber);
-  const txHash = depositEvent.transactionHash;
-  const isSpent = (index && await index.isSpent(`${currency}-${amount}`.toLowerCase(), deposit.nullifierHex))
-    || await tornadoInstanceContract.methods.isSpent(deposit.nullifierHex).call();
-  const { from } = depositEvent.from ? depositEvent : await web3Instance.getTransactionReceipt(txHash);
+  // Time and sender of a single event are asked only from a private node, another one would learn whose note it is
+  const { blockNumber, transactionHash: txHash } = depositEvent;
+  const timestamp = depositEvent.time || depositEvent.timestamp || await getPrivateBlockTime(blockNumber);
+  const withdrawals = await fetchEvents({ type: 'withdrawal', currency, amount });
+  const isSpent = withdrawals.some(({ nullifierHash }) => nullifierHash === deposit.nullifierHex);
+  const { from } = depositEvent.from || !globals.isNodePrivate ? depositEvent : await web3Instance.getTransactionReceipt(txHash);
 
   return {
     timestamp,
@@ -1780,7 +1801,7 @@ async function loadDepositData({ amount, currency, deposit }) {
   };
 }
 async function loadWithdrawalData({ amount, currency, deposit }) {
-  const { netId, web3Instance } = globals;
+  const { netId } = globals;
 
   try {
     const cachedEvents = await fetchEvents({ type: 'withdrawal', currency, amount });
@@ -1794,7 +1815,7 @@ async function loadWithdrawalData({ amount, currency, deposit }) {
     const fee = withdrawEvent.fee;
     const decimals = config.deployments[`netId${netId}`]['tokens'][currency].decimals;
     const withdrawalAmount = toBN(fromDecimals({ amount, decimals })).sub(toBN(fee));
-    const { timestamp } = withdrawEvent.time ? { timestamp: withdrawEvent.time } : await web3Instance.getBlock(withdrawEvent.blockNumber);
+    const timestamp = withdrawEvent.time || withdrawEvent.timestamp || await getPrivateBlockTime(withdrawEvent.blockNumber);
     return {
       amount: toDecimals(withdrawalAmount, decimals, 9),
       txHash: withdrawEvent.transactionHash,
@@ -1804,7 +1825,7 @@ async function loadWithdrawalData({ amount, currency, deposit }) {
       fee: toDecimals(fee, decimals, 9)
     };
   } catch (e) {
-    console.error('loadWithdrawalData', e);
+    console.error('loadWithdrawalData', describeError(e));
   }
 }
 
@@ -1830,6 +1851,7 @@ async function stakeTorn(amount) {
   if (toBN(allowance).lt(toBN(tokenAmount))) {
     console.log('Approving tokens for stake');
     await generateTransaction(tornTokenAddress, tornTokenContract.methods.approve(governanceAddress, tokenAmount).encodeABI(), 0, 'send');
+    if (!globals.shouldSubmitTx) throw new Error('Nothing is staked yet. Broadcast this approval first, then run stake again');
   }
   console.log("Sending stake transaction...");
   await generateTransaction(governanceAddress, governanceContract.methods.lockWithApproval(tokenAmount).encodeABI(), 0, 'send');
@@ -1906,7 +1928,7 @@ async function vote(proposalId, decision){
   const { governanceContract, signerAddress } = globals;
 
   const signerStakedBalance = await governanceContract.methods.lockedBalance(signerAddress).call();
-  if (signerStakedBalance.lte(0)) throw new Error("You have no staked balance, therefore you cannot vote.");
+  if (toBN(signerStakedBalance).isZero()) throw new Error("You have no staked balance, therefore you cannot vote.");
 
   let support;
   if (decision === "yes" || decision === "for") support = true;
@@ -1938,10 +1960,10 @@ async function createWeb3Instance(rpc) {
 
   let web3;
   if (torPort && rpc.startsWith('https')) {
-    web3Options = { agent: { https: new SocksProxyAgent('socks5h://127.0.0.1:' + torPort) }, timeout: 20000 };
+    web3Options = { agent: { https: https.globalAgent }, timeout: 20000 };
     web3 = new Web3(new Web3.providers.HttpProvider(rpc, web3Options), null, { transactionConfirmationBlocks: 1 });
   } else if (torPort && rpc.startsWith('http')) {
-    web3Options = { agent: { http: new SocksProxyAgent('socks5h://127.0.0.1:' + torPort) }, timeout: 20000 };
+    web3Options = { agent: { http: http.globalAgent }, timeout: 20000 };
     web3 = new Web3(new Web3.providers.HttpProvider(rpc, web3Options), null, { transactionConfirmationBlocks: 1 });
   } else if (rpc.includes('ipc')) {
     console.log('Using ipc connection');
@@ -1954,7 +1976,7 @@ async function createWeb3Instance(rpc) {
     };
     web3 = new Web3(new Web3.providers.WebsocketProvider(rpc, web3Options), null, { transactionConfirmationBlocks: 1 });
   } else {
-    console.log(`Connecting to remote node ${rpc}`);
+    console.log(`Connecting to remote node ${new URL(rpc).host}`); // the rest can have an API key
     web3 = new Web3(new Web3.providers.HttpProvider(rpc, { timeout: 10000, keepAlive: true }), null, { transactionConfirmationBlocks: 1 });
   }
 
@@ -1988,12 +2010,31 @@ async function initTorn(args) {
  */
 async function initNetwork({ rpc, chainId, privateKey, torPort, onlyRpc, eventType, relayer }) {
 
+  if (!rpc) rpc = getRpcFromEnv(chainId);
+
+  const node = new URL(rpc);
+  globals.rpc = rpc;
+  const rpcHost = node.hostname.replace(/[[\]]/g, '');
+  globals.isNodePrivate = rpcHost === 'localhost' || Boolean(is_ip_private(rpcHost));
+
   if (torPort) {
     globals.torPort = torPort;
-    const torAgent = new SocksProxyAgent('socks5h://127.0.0.1:' + torPort);
+    // Tor uses another circuit for each user name, so RPC and relayer, or two runs, don't see the same address
+    const createTorAgent = () => new SocksProxyAgent(`socks5h://${crypto.randomBytes(8).toString('hex')}:x@127.0.0.1:${torPort}`);
+    const torAgent = createTorAgent();
+    const nodeAgent = createTorAgent();
+    if (globals.isNodePrivate) {
+      // Tor can't reach a private node, so only it is connected directly
+      const viaTor = nodeAgent.callback.bind(nodeAgent);
+      const port = Number(node.port || (node.protocol === 'https:' ? 443 : 80));
+      nodeAgent.callback = (req, options) =>
+        options.host === rpcHost && Number(options.port) === port
+          ? new (options.secureEndpoint ? https : http).Agent()
+          : viaTor(req, options);
+    }
     // Libraries (gas and price oracles) and cross-protocol redirects use default agents, they must not bypass Tor
-    http.globalAgent = torAgent;
-    https.globalAgent = torAgent;
+    http.globalAgent = nodeAgent;
+    https.globalAgent = nodeAgent;
     globals.requestOptions = {
       ...globals.requestOptions,
       httpAgent: torAgent,
@@ -2001,8 +2042,6 @@ async function initNetwork({ rpc, chainId, privateKey, torPort, onlyRpc, eventTy
       headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; rv:91.0) Gecko/20100101 Firefox/91.0' }
     };
   }
-
-  if (!rpc) rpc = getRpcFromEnv(chainId);
 
   globals.web3Instance = await createWeb3Instance(rpc)
   globals.netId = await globals.web3Instance.getChainId()
@@ -2022,10 +2061,7 @@ async function initNetwork({ rpc, chainId, privateKey, torPort, onlyRpc, eventTy
     }
   }
 
-  const rpcHost = new URL(rpc).hostname;
-  const isIpPrivate = is_ip_private(rpcHost);
-
-  if (isIpPrivate || rpc.includes('localhost') || onlyRpc) {
+  if (globals.isNodePrivate || onlyRpc) {
     // Private node turns off third-party requests, but not the index, which user has configured
     globals.shouldUpdateIndex = !onlyRpc;
     const isIndexUsed = globals.shouldUpdateIndex && Number(globals.netId) === 1 && config.index.mirrors.length > 0;
@@ -2050,7 +2086,6 @@ async function initNetwork({ rpc, chainId, privateKey, torPort, onlyRpc, eventTy
   if (globals.privateKey) {
     const account = globals.web3Instance.accounts.privateKeyToAccount('0x' + globals.privateKey);
     globals.web3Instance.accounts.wallet.add('0x' + globals.privateKey);
-    globals.web3Instance.defaultAccount = account.address;
     globals.signerAddress = account.address;
   }
 }
@@ -2058,11 +2093,11 @@ async function initNetwork({ rpc, chainId, privateKey, torPort, onlyRpc, eventTy
 /**
  * Set user preferences in global program options object
  * @param {Object} userPreferences
- * @param {boolean} [userPreferences.nonconfirmation] Don't ask for confirmation for crucial actions
+ * @param {boolean} [userPreferences.noconfirmation] Don't ask for confirmation for crucial actions
  * @param {boolean} [userPreferences.localMode] Don't submit signed transactions to blockchain (remote nodes)
  */
-function initPreferences({ nonconfirmation, localMode }) {
-  if (nonconfirmation) {
+function initPreferences({ noconfirmation, localMode }) {
+  if (noconfirmation) {
     console.log("Non-confirmation mode detected: program won't ask confirmation for crucial actions")
     globals.shouldPromptConfirmation = false;
   }
@@ -2075,10 +2110,10 @@ function initPreferences({ nonconfirmation, localMode }) {
 /**
  * Init web3, all Tornado contracts, and snark
  */
-async function init({ rpc, chainId, currency = 'dai', amount = '100', privateKey, torPort, onlyRpc, nonconfirmation, localMode, eventType, relayer }) {
+async function init({ rpc, chainId, currency = 'dai', amount = '100', privateKey, torPort, onlyRpc, noconfirmation, localMode, eventType, relayer }) {
   currency = currency.toLowerCase()
 
-  initPreferences({ nonconfirmation, localMode });
+  initPreferences({ noconfirmation, localMode });
   await initNetwork({ rpc, chainId, privateKey, torPort, onlyRpc, eventType, relayer });
 
   const { netId, web3Instance } = globals;
@@ -2112,7 +2147,7 @@ async function main() {
     .option('-r, --rpc <URL>', 'The RPC that CLI should interact with, required if RPC_URL_<chain id> is not set in .env file')
     .option('-R, --relayer <URL>', 'Withdraw via relayer')
     .option('-T, --tor-port <PORT>', 'Optional tor port')
-    .option('-m, --max-fee <PERCENT>', 'Maximum total relayer fee (gas included) in percent of the note amount, 20 by default', Number)
+    .option('-m, --max-fee <PERCENT>', 'Maximum total relayer fee (gas and ETH purchase included) in percent of the note amount, 20 by default', Number)
     .option('-p, --private-key <KEY>', "Wallet private key - If you didn't add it to .env file and it is needed for operation")
     .option('-N --noconfirmation', 'No confirmation mode - Does not query confirmation ')
     .option('-L, --local-mode', 'Local node mode - Does not submit signed transaction to the node')
@@ -2161,11 +2196,15 @@ async function main() {
       const depositInfo = await loadDepositData({ amount, currency, deposit });
       const withdrawInfo = await loadWithdrawalData({ amount, currency, deposit });
 
-      const depositDate = new Date(depositInfo.timestamp * 1000);
+      const unknown = 'see the transaction (only a private node is asked about it)';
+      const formatDate = (timestamp) => {
+        const date = new Date(timestamp * 1000);
+        return timestamp ? `${date.toLocaleDateString()} ${date.toLocaleTimeString()}` : unknown;
+      };
       console.log('\n=============Deposit=================');
       console.log('Deposit     :', amount, currency.toUpperCase());
-      console.log('Date        :', depositDate.toLocaleDateString(), depositDate.toLocaleTimeString());
-      console.log('From        :', `https://${getExplorerLink()}/address/${depositInfo.from}`);
+      console.log('Date        :', formatDate(depositInfo.timestamp));
+      console.log('From        :', depositInfo.from ? `https://${getExplorerLink()}/address/${depositInfo.from}` : unknown);
       console.log('Transaction :', `https://${getExplorerLink()}/tx/${depositInfo.txHash}`);
       console.log('Commitment  :', depositInfo.commitment);
       console.log('Spent       :', depositInfo.isSpent);
@@ -2176,11 +2215,10 @@ async function main() {
         return;
       }
 
-      const withdrawalDate = new Date(withdrawInfo.timestamp * 1000);
       console.log('\n=============Withdrawal==============');
       console.log('Withdrawal  :', withdrawInfo.amount, currency);
       console.log('Relayer Fee :', withdrawInfo.fee, currency);
-      console.log('Date        :', withdrawalDate.toLocaleDateString(), withdrawalDate.toLocaleTimeString());
+      console.log('Date        :', formatDate(withdrawInfo.timestamp));
       console.log('To          :', `https://${getExplorerLink()}/address/${withdrawInfo.to}`);
       console.log('Transaction :', `https://${getExplorerLink()}/tx/${withdrawInfo.txHash}`);
       console.log('Nullifier   :', withdrawInfo.nullifier);
@@ -2364,7 +2402,7 @@ async function main() {
     await program.parseAsync(process.argv);
     process.exit(0);
   } catch (e) {
-    console.log('Error:', e);
+    console.log('Error:', describeError(e));
     process.exit(1);
   }
 }
