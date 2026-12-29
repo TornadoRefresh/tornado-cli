@@ -770,6 +770,13 @@ async function withdraw({ deposit, currency, amount, recipient, relayerURL, refu
 
 
     const { rewardAccount, netId: relayerNetId, tornadoServiceFee } = relayerInfo;
+    if (netId === 1) {
+      // Relayers before 4.1.8 check the fee with the 3 gwei tip floor and before 4.1.7 with the old gas (same as classic-ui)
+      const [major, minor, patch] = String(relayerInfo.version).split('.').map((part) => parseInt(part));
+      const version = major * 1e6 + minor * 1e3 + patch;
+      if (version < 4001008) feeOracle.oracle.eip1559.configuration.minPriority = 3;
+      if (version < 4001007) defaultWithdrawalGasLimit[1] = 550000;
+    }
     assert(relayerNetId === (await web3Instance.net.getId()) || relayerNetId === '*', 'This relay is for different network');
     assert(web3Utils.isAddress(rewardAccount), 'Relayer has an invalid address');
     console.log('Relay address:', rewardAccount);
@@ -1596,7 +1603,7 @@ async function fetchEvents({ type, currency, amount }) {
     }
   }
 
-  async function syncEvents() {
+  async function syncEvents(fromBlock = startBlock) {
     try {
       const targetBlock = await web3Instance.getBlockNumber();
       const chunks = 1000;
@@ -1604,7 +1611,7 @@ async function fetchEvents({ type, currency, amount }) {
       const eventNameInContract = type === "relayer" ? "RelayerRegistered" : capitalizeFirstLetter(type);
       console.log('Querying latest events from RPC');
 
-      for (let i = startBlock; i <= targetBlock; i += chunks) {
+      for (let i = fromBlock; i <= targetBlock; i += chunks) {
         let mapFunction;
         if (type === "relayer")
           mapFunction = ({ blockNumber, returnValues: { relayer, relayerAddress, ensName } }) => ({ blockNumber, ensHash: relayer, ensName, address: relayerAddress });
@@ -1631,6 +1638,7 @@ async function fetchEvents({ type, currency, amount }) {
   }
 
   async function syncGraphEvents() {
+    let subgraphBlock = Infinity; // the lowest one, each query can be answered by another indexer
 
     /**
      * Query events from graph (1000 events for a time maximum)
@@ -1662,6 +1670,7 @@ async function fetchEvents({ type, currency, amount }) {
               deposits(orderBy: blockNumber, first: 1000, where: {currency: $currency, amount: $amount, blockNumber${filter}: $blockNumber}) {
                 blockNumber, transactionHash, commitment, index
               }
+              _meta { block { number } }
             }`;
           mapFunction = ({ blockNumber, transactionHash, commitment, index }) => ({ blockNumber: Number(blockNumber), transactionHash, commitment, leafIndex: Number(index) });
         }
@@ -1671,12 +1680,14 @@ async function fetchEvents({ type, currency, amount }) {
               withdrawals(orderBy: blockNumber, first: 1000, where: {currency: $currency, amount: $amount, blockNumber${filter}: $blockNumber}) {
                 blockNumber, transactionHash, nullifier, to, fee
               }
+              _meta { block { number } }
             }`;
           mapFunction = ({ blockNumber, transactionHash, nullifier, to, fee }) => ({ blockNumber: Number(blockNumber), transactionHash, nullifierHash: nullifier, to, fee });
         }
 
         const querySubgraph = await retryPostRequest(subgraph, { query, variables }, globals.requestOptions, 3);
         const queryResult = querySubgraph.data.data[`${type}s`];
+        if (isPoolEvent) subgraphBlock = Math.min(subgraphBlock, querySubgraph.data.data._meta.block.number);
         return queryResult.map(mapFunction);
       } catch (error) {
         console.error(error);
@@ -1700,8 +1711,10 @@ async function fetchEvents({ type, currency, amount }) {
         }
       } catch {
         console.log('Fallback to web3 events');
-        await syncEvents();
+        return syncEvents();
       }
+      // Subgraph can be behind the chain, without the newest events a spent note would look unspent
+      if (isPoolEvent) await syncEvents(Math.max(startBlock, subgraphBlock + 1));
     }
     await fetchGraphEvents();
   }
